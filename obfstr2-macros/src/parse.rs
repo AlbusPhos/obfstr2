@@ -4,18 +4,46 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! 输入解析层：各宏字面量输入 → 载荷字节 / 编码结构。
+//! 输入解析层：各宏字面量 / 无符号序列输入 → 统一载荷序列 / 编码结构。
 //!
 //! 档位适配见 `crate::types`，混淆编排见 `crate::core`。
-//! 本文件只保留输入校验（字面量形态、后缀、范围、NUL、文件存在性、密钥合法性），不做加密与发射。
-//! 文末为 `*_user!`、`*_key!` 与 `*_key_user!` 的花括号前缀统一解析。
+//! 本文件只保留输入校验（字面量形态、后缀、范围、NUL、UTF-8、文件存在性、密钥合法性），
+//! 不做加密与发射。文末为 `*_user!`、`*_key!` 与 `*_key_user!` 的花括号前缀统一解析。
 
-use proc_macro2::TokenStream as TokenStream2;
+use crate::core::{TIER_BALANCED, TierParams};
+use proc_macro2::{Delimiter, Span, TokenStream as TokenStream2, TokenTree};
+use std::collections::HashSet;
+use std::ops::RangeInclusive;
+use syn::parse::{Parse, ParseStream, Parser};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 
-/// 负号拆分：`42u8` → `(字面量, false)`，`-42u8` → `(字面量, true)`。
-///
-/// 调用方按自身字面量类型做二次匹配（`int` 要 `Lit::Int`，`float` 要 `Lit::Float`，
-/// 另有整数 token 兼容分支）；`what` 为各宏的“只接受……”前缀，错误文案与原内联版本逐字一致。
+/// 重复数组 `[val; count]` 的编译期最大元素数量上限，防止误写超大长度导致宏宿主进程 OOM。
+const MAX_REPEAT_UNITS: usize = 1 << 20;
+
+// ── 隐式分组拆包与一元负号拆分 ────────────────────────────────────────────────
+
+/// 解开 `macro_rules!` 元变量（`:literal` / `:expr`）转发产生的不可见 `None` 分组（所有权版）。
+fn unwrap_group(mut expr: syn::Expr) -> syn::Expr {
+    loop {
+        match expr {
+            syn::Expr::Group(group) => expr = *group.expr,
+            other => return other,
+        }
+    }
+}
+
+/// `unwrap_group` 的引用版，供数组元素等只需借用、不宜 clone 的场景使用。
+fn unwrap_group_ref(mut expr: &syn::Expr) -> &syn::Expr {
+    loop {
+        match expr {
+            syn::Expr::Group(group) => expr = &*group.expr,
+            other => return other,
+        }
+    }
+}
+
+/// 负号拆分（所有权版）：`42u8` → `(字面量, false)`，`-42u8` → `(字面量, true)`。
 pub(crate) fn split_neg(expr: syn::Expr, what: &str) -> syn::Result<(syn::Lit, bool)> {
     match unwrap_group(expr) {
         syn::Expr::Lit(syn::ExprLit { lit, .. }) => Ok((lit, false)),
@@ -32,6 +60,315 @@ pub(crate) fn split_neg(expr: syn::Expr, what: &str) -> syn::Result<(syn::Lit, b
         )),
     }
 }
+
+/// 负号拆分（引用版），供无符号序列元素解析检测非法负号。
+fn split_neg_ref<'a>(expr: &'a syn::Expr, what: &str) -> syn::Result<(&'a syn::Lit, bool)> {
+    match unwrap_group_ref(expr) {
+        syn::Expr::Lit(syn::ExprLit { lit, .. }) => Ok((lit, false)),
+        syn::Expr::Unary(u) if matches!(u.op, syn::UnOp::Neg(_)) => {
+            match unwrap_group_ref(&u.expr) {
+                syn::Expr::Lit(syn::ExprLit { lit, .. }) => Ok((lit, true)),
+                other => Err(syn::Error::new_spanned(
+                    other,
+                    format!("{what}，不支持表达式"),
+                )),
+            }
+        }
+        other => Err(syn::Error::new_spanned(
+            other,
+            format!("{what}，不支持表达式"),
+        )),
+    }
+}
+
+// ── 统一序列载荷抽象：`SeqUnit` / `SeqPolicy` / `ParsedSeq<U>` ──────────────────
+
+/// 统一序列载荷的逻辑码元抽象（支持 `u8` / `u16` / `u32` / `u64` / `u128`）。
+///
+/// 每种目标码元类型自身决定其支持的字面量与数组元素形态：
+/// 1. 单元素表达式解析（数组 `[e1, e2, ...]` 与重复数组 `[val; count]`）；
+/// 2. 字符串/C 字符串/字节串字面量的码元展开（不支持的形态通过默认方法精准报错）；
+/// 3. 统一小端序字节编码（`push_le_bytes`）。
+pub(crate) trait SeqUnit: Copy + PartialEq + Sized {
+    /// 逻辑零值（用于 NUL 检测与结尾终止符追加，如 `0u8`、`0u16`）。
+    const ZERO: Self;
+    /// 该码元类型支持的输入形式说明（用于拒绝表达式时的统一错误提示）。
+    const EXPECTED_DESC: &'static str;
+
+    /// 从数组元素表达式解析单个码元（自动穿透隐式分组，支持字节/字符字面量）。
+    fn from_elem_expr(expr: &syn::Expr, macro_name: &str) -> syn::Result<Self>;
+
+    /// 从 UTF-8 字符串字面量 `"..."` 展开为码元序列。
+    fn from_str_lit(lit: &syn::LitStr, macro_name: &str) -> syn::Result<Vec<Self>> {
+        Err(syn::Error::new_spanned(
+            lit,
+            format!("{macro_name} 不支持字符串字面量 `\"...\"`"),
+        ))
+    }
+
+    /// 从 C 字符串字面量 `c"..."` 展开为码元序列（包含末尾 NUL 终止符 `Self::ZERO`）。
+    fn from_cstr_lit(lit: &syn::LitCStr, macro_name: &str) -> syn::Result<Vec<Self>> {
+        Err(syn::Error::new_spanned(
+            lit,
+            format!("{macro_name} 不支持 C 字符串字面量 `c\"...\"`"),
+        ))
+    }
+
+    /// 从字节串字面量 `b"..."` 展开为码元序列。
+    fn from_byte_str_lit(lit: &syn::LitByteStr, macro_name: &str) -> syn::Result<Vec<Self>> {
+        Err(syn::Error::new_spanned(
+            lit,
+            format!("{macro_name} 不支持字节串字面量 `b\"...\"`"),
+        ))
+    }
+
+    /// 若策略要求 UTF-8（如 `sN!`），校验最终码元序列是否为合法 UTF-8。
+    fn validate_utf8(_units: &[Self], _span: Span, _macro_name: &str) -> syn::Result<()> {
+        Ok(())
+    }
+
+    /// 统一小端序编码追加到字节缓冲区。
+    fn push_le_bytes(self, out: &mut Vec<u8>);
+}
+
+/// 零值（NUL）校验与终止符策略。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NulPolicy {
+    /// 不限制内部零值，也不追加结尾零值（用于 `s!`、`b!`、`w!`、`d!`、`q!` 等）。
+    None,
+    /// 禁止任何内部零值（发现即报逻辑码元下标）；若序列尚未以 `U::ZERO` 结尾则自动在末尾追加唯一 `U::ZERO`（用于 `cs!`、`cw!`）。
+    CStyle,
+}
+
+/// 序列解析语义策略配置（输入 AST 形态由 `U: SeqUnit` 自动决定）。
+pub(crate) struct SeqPolicy {
+    pub(crate) macro_name: &'static str,
+    pub(crate) nul: NulPolicy,
+    pub(crate) allow_empty: bool,
+    /// 仅对 `u8` 生效：强制校验最终序列为合法 UTF-8。
+    pub(crate) require_utf8: bool,
+}
+
+/// 统一解析后的序列载荷，替代原先分散的 `ParsedWide` / `ParsedCWide` / `ParsedDWords` / `ParsedQWords`。
+pub(crate) struct ParsedSeq<U: SeqUnit> {
+    pub(crate) units: Vec<U>,
+}
+
+#[allow(dead_code)]
+impl<U: SeqUnit> ParsedSeq<U> {
+    /// 逻辑码元个数（如 UTF-16 码元数、DWORD 个数、含结尾 NUL 的字节数）。
+    pub(crate) fn len(&self) -> usize {
+        self.units.len()
+    }
+
+    /// 序列是否为空。
+    pub(crate) fn is_empty(&self) -> bool {
+        self.units.is_empty()
+    }
+
+    /// 统一序列化为小端字节序列，直接送入 `crate::core` 加密管线。
+    pub(crate) fn to_le_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.units.len() * size_of::<U>());
+        for &u in &self.units {
+            u.push_le_bytes(&mut out);
+        }
+        out
+    }
+
+    /// 取出内部码元向量。
+    pub(crate) fn into_vec(self) -> Vec<U> {
+        self.units
+    }
+}
+
+impl<U: SeqUnit> From<Vec<U>> for ParsedSeq<U> {
+    fn from(units: Vec<U>) -> Self {
+        Self { units }
+    }
+}
+
+impl From<String> for ParsedSeq<u8> {
+    fn from(value: String) -> Self {
+        Self {
+            units: value.into_bytes(),
+        }
+    }
+}
+
+impl From<&str> for ParsedSeq<u8> {
+    fn from(value: &str) -> Self {
+        Self {
+            units: value.as_bytes().to_vec(),
+        }
+    }
+}
+
+/// 兼容旧命名的类型别名。
+pub(crate) type ParsedWide = ParsedSeq<u16>;
+pub(crate) type ParsedCWide = ParsedSeq<u16>;
+pub(crate) type ParsedDWords = ParsedSeq<u32>;
+pub(crate) type ParsedQWords = ParsedSeq<u64>;
+pub(crate) type ParsedDQWords = ParsedSeq<u128>;
+
+/// 统一序列解析核心入口（从 `TokenStream2` 解析）。
+pub(crate) fn parse_seq<U: SeqUnit>(
+    input: TokenStream2,
+    policy: &SeqPolicy,
+) -> syn::Result<ParsedSeq<U>> {
+    let expr: syn::Expr = syn::parse2(input)?;
+    parse_seq_from_expr(&expr, policy)
+}
+
+/// 统一序列解析核心入口（从已解析的 `syn::Expr` 解析，供 `build_key` 等复用）。
+fn parse_seq_from_expr<U: SeqUnit>(
+    expr: &syn::Expr,
+    policy: &SeqPolicy,
+) -> syn::Result<ParsedSeq<U>> {
+    let span = expr.span();
+    let mut units = Vec::new();
+
+    collect_seq_expr::<U>(expr, policy.macro_name, &mut units)?;
+
+    if !policy.allow_empty && units.is_empty() {
+        return Err(syn::Error::new(
+            span,
+            format!("{} 输入内容不能为空", policy.macro_name),
+        ));
+    }
+
+    if policy.require_utf8 {
+        U::validate_utf8(&units, span, policy.macro_name)?;
+    }
+
+    match policy.nul {
+        NulPolicy::None => {}
+        NulPolicy::CStyle => {
+            let has_trailing_nul = units.last() == Some(&U::ZERO);
+            let body = if has_trailing_nul {
+                &units[..units.len() - 1]
+            } else {
+                &units[..]
+            };
+            if let Some(pos) = body.iter().position(|&u| u == U::ZERO) {
+                return Err(syn::Error::new(
+                    span,
+                    format!(
+                        "{} 载荷不能包含内部 NUL（码元下标 {pos}）",
+                        policy.macro_name
+                    ),
+                ));
+            }
+            if !has_trailing_nul {
+                units.push(U::ZERO);
+            }
+        }
+    }
+
+    Ok(ParsedSeq { units })
+}
+
+/// 递归收集表达式中的序列码元（统一支持字面量、数组 `[...]`、重复数组 `[val; count]` 与 `concat!(...)`）。
+fn collect_seq_expr<U: SeqUnit>(
+    expr: &syn::Expr,
+    macro_name: &str,
+    units: &mut Vec<U>,
+) -> syn::Result<()> {
+    match unwrap_group_ref(expr) {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(s),
+            ..
+        }) => {
+            units.extend(U::from_str_lit(s, macro_name)?);
+            Ok(())
+        }
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::CStr(c),
+            ..
+        }) => {
+            units.extend(U::from_cstr_lit(c, macro_name)?);
+            Ok(())
+        }
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::ByteStr(b),
+            ..
+        }) => {
+            units.extend(U::from_byte_str_lit(b, macro_name)?);
+            Ok(())
+        }
+        syn::Expr::Array(arr) => {
+            units.reserve(arr.elems.len());
+            for elem in &arr.elems {
+                units.push(U::from_elem_expr(elem, macro_name)?);
+            }
+            Ok(())
+        }
+        syn::Expr::Repeat(rep) => {
+            let count = parse_repeat_count(&rep.len, macro_name)?;
+            let val = U::from_elem_expr(&rep.expr, macro_name)?;
+            units.extend(std::iter::repeat_n(val, count));
+            Ok(())
+        }
+        syn::Expr::Macro(syn::ExprMacro { mac, .. }) if is_concat_macro(&mac.path) => {
+            let args =
+                mac.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)?;
+            for arg in &args {
+                collect_seq_expr::<U>(arg, macro_name, units)?;
+            }
+            Ok(())
+        }
+        other => Err(syn::Error::new_spanned(
+            other,
+            format!("{macro_name} 只接受 {}，不支持表达式", U::EXPECTED_DESC),
+        )),
+    }
+}
+
+/// 解析 `[val; count]` 的重复次数并校验编译期上限。
+fn parse_repeat_count(expr: &syn::Expr, macro_name: &str) -> syn::Result<usize> {
+    match unwrap_group_ref(expr) {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(n),
+            ..
+        }) => {
+            if !matches!(n.suffix(), "" | "usize") {
+                return Err(syn::Error::new_spanned(
+                    n,
+                    format!("{macro_name} 重复数组长度只接受无后缀或 usize 整数字面量"),
+                ));
+            }
+            let count = n.base10_parse::<usize>().map_err(|_| {
+                syn::Error::new_spanned(n, format!("{macro_name} 重复数组长度超出 usize 范围"))
+            })?;
+            if count > MAX_REPEAT_UNITS {
+                return Err(syn::Error::new_spanned(
+                    n,
+                    format!(
+                        "{macro_name} 重复数组长度 ({count}) 超过编译期上限 ({MAX_REPEAT_UNITS})"
+                    ),
+                ));
+            }
+            Ok(count)
+        }
+        other => Err(syn::Error::new_spanned(
+            other,
+            format!("{macro_name} 重复数组长度必须是编译期整数字面量"),
+        )),
+    }
+}
+
+/// 判断宏路径是否为 `concat!` / `std::concat!` / `core::concat!`。
+fn is_concat_macro(path: &syn::Path) -> bool {
+    if path.is_ident("concat") {
+        return true;
+    }
+    let mut iter = path.segments.iter();
+    if let (Some(first), Some(second), None) = (iter.next(), iter.next(), iter.next()) {
+        return (first.ident == "std" || first.ident == "core") && second.ident == "concat";
+    }
+    false
+}
+
+// ── 整数与浮点底层解析内核（标量与序列元素共用） ──────────────────────────────
 
 /// 解析后的整数：小端字节 + 目标类型标记。
 pub(crate) struct ParsedInt {
@@ -101,19 +438,6 @@ impl IntTy {
     }
 }
 
-/// 解析 `iN!` 输入：只接受整数字面量（可选前导 `-`），拒绝表达式/路径/函数调用。
-pub(crate) fn parse_int(input: TokenStream2) -> syn::Result<ParsedInt> {
-    let expr: syn::Expr = syn::parse2(input)?;
-    match split_neg(expr, "iN! 只接受整数字面量（如 42u8、-1、0xFFu16)")? {
-        (syn::Lit::Int(n), false) => parse_int_positive(&n),
-        (syn::Lit::Int(n), true) => parse_int_negative(&n),
-        (lit, _) => Err(syn::Error::new_spanned(
-            &lit,
-            "iN! 只接受整数字面量（如 42u8、-1、0xFFu16），不支持表达式",
-        )),
-    }
-}
-
 fn int_suffix_err(n: &syn::LitInt) -> syn::Error {
     syn::Error::new_spanned(
         n,
@@ -124,71 +448,111 @@ fn int_suffix_err(n: &syn::LitInt) -> syn::Error {
     )
 }
 
-fn range_err(n: &syn::LitInt, ty: IntTy) -> syn::Error {
-    syn::Error::new_spanned(n, format!("整数字面量超出 {} 范围", ty.display()))
+fn range_err(n: &syn::LitInt, type_name: &str) -> syn::Error {
+    syn::Error::new_spanned(n, format!("整数字面量超出 {type_name} 范围"))
 }
 
-/// 正数字面量单臂生成：`$parse` 为实际解析类型（`usize` 按 `u64`、`isize` 按 `i64` 解析，
-/// 见模块文档与 README 限制说明）。泛型函数无法表述各整数类型的 `to_le_bytes`（无公共 trait，
-/// 为此引入新依赖得不偿失），故用局内宏。
-macro_rules! parse_pos {
-    ($n:expr, $ty:expr, $parse:ty) => {{
-        let v: $parse = $n.base10_parse().map_err(|_| range_err($n, $ty))?;
-        v.to_le_bytes().to_vec()
-    }};
+/// 通用无符号整数字面量解析（标量与无符号序列共用）。
+fn parse_unsigned_int_lit<T: std::str::FromStr>(n: &syn::LitInt, type_name: &str) -> syn::Result<T>
+where
+    T::Err: std::fmt::Display,
+{
+    if IntTy::from_suffix(n.suffix()).is_none() {
+        return Err(int_suffix_err(n));
+    }
+    n.base10_parse::<T>().map_err(|_| range_err(n, type_name))
 }
 
-/// 正数字面量：`base10_parse` 天然处理 `0x/0o/0b`/下划线并做范围校验。
-fn parse_int_positive(n: &syn::LitInt) -> syn::Result<ParsedInt> {
-    let ty = IntTy::from_suffix(n.suffix()).ok_or_else(|| int_suffix_err(n))?;
-    let bytes = match ty {
-        IntTy::U8 => parse_pos!(n, ty, u8),
-        IntTy::I8 => parse_pos!(n, ty, i8),
-        IntTy::U16 => parse_pos!(n, ty, u16),
-        IntTy::I16 => parse_pos!(n, ty, i16),
-        IntTy::U32 => parse_pos!(n, ty, u32),
-        IntTy::I32 => parse_pos!(n, ty, i32),
-        IntTy::U64 => parse_pos!(n, ty, u64),
-        IntTy::I64 => parse_pos!(n, ty, i64),
-        IntTy::U128 => parse_pos!(n, ty, u128),
-        IntTy::I128 => parse_pos!(n, ty, i128),
-        IntTy::Usize => parse_pos!(n, ty, u64),
-        IntTy::Isize => parse_pos!(n, ty, i64),
-    };
-    Ok(ParsedInt { bytes, ty })
+/// 通用有符号整数字面量解析：先按 `u128` 解析绝对值再补码取负，兼容 `-MIN` 边界（供 `parse_int` 使用）。
+fn parse_signed_int_lit<T: std::str::FromStr>(
+    n: &syn::LitInt,
+    neg: bool,
+    max_pos: u128,
+    type_name: &str,
+    from_u128_neg: impl FnOnce(u128) -> T,
+) -> syn::Result<T>
+where
+    T::Err: std::fmt::Display,
+{
+    if IntTy::from_suffix(n.suffix()).is_none() {
+        return Err(int_suffix_err(n));
+    }
+    if !neg {
+        return n.base10_parse::<T>().map_err(|_| range_err(n, type_name));
+    }
+    let mag: u128 = n.base10_parse().map_err(|_| range_err(n, type_name))?;
+    let limit = max_pos + 1;
+    if mag > limit {
+        return Err(range_err(n, type_name));
+    }
+    Ok(from_u128_neg(mag))
 }
 
-/// 负数字面量：先按 `u128` 解析绝对值再取负，避免 `-MIN` 这类边界溢出误拒。
-fn parse_int_negative(n: &syn::LitInt) -> syn::Result<ParsedInt> {
-    let ty = IntTy::from_suffix(n.suffix()).ok_or_else(|| int_suffix_err(n))?;
-    if !ty.is_signed() {
+/// 解析 `iN!` 输入：只接受整数字面量（可选前导 `-`），拒绝表达式/路径/函数调用。
+pub(crate) fn parse_int(input: TokenStream2) -> syn::Result<ParsedInt> {
+    let expr: syn::Expr = syn::parse2(input)?;
+    let (lit, neg) = split_neg(expr, "iN! 只接受整数字面量（如 42u8、-1、0xFFu16)")?;
+    let syn::Lit::Int(n) = lit else {
         return Err(syn::Error::new_spanned(
-            n,
+            &lit,
+            "iN! 只接受整数字面量（如 42u8、-1、0xFFu16），不支持表达式",
+        ));
+    };
+
+    let ty = IntTy::from_suffix(n.suffix()).ok_or_else(|| int_suffix_err(&n))?;
+    if neg && !ty.is_signed() {
+        return Err(syn::Error::new_spanned(
+            &n,
             format!("负数不能用于无符号整数类型 {}", ty.display()),
         ));
     }
-    // 绝对值按 `u128` 解析，兼容 `-i128::MIN`（其绝对值超出 `i128::MAX`）。
-    let mag: u128 = n.base10_parse().map_err(|_| range_err(n, ty))?;
-    // 各有符号类型的绝对值上限 = MAX + 1（允许 MIN）。
-    macro_rules! neg_checked {
-        ($ty:ty) => {{
-            const LIMIT: u128 = (<$ty>::MAX as u128) + 1;
-            if mag > LIMIT {
-                return Err(range_err(n, ty));
-            }
-            // `mag == LIMIT` 时 `as $ty` 按二补数得到 MIN，`wrapping_neg(MIN)` 仍为 MIN；
-            // 其余情况下得到 `-mag`。无需为 i128 单独特判。
-            (mag as $ty).wrapping_neg().to_le_bytes().to_vec()
-        }};
-    }
+
+    let disp = ty.display();
     let bytes = match ty {
-        IntTy::I8 => neg_checked!(i8),
-        IntTy::I16 => neg_checked!(i16),
-        IntTy::I32 => neg_checked!(i32),
-        IntTy::I64 | IntTy::Isize => neg_checked!(i64),
-        IntTy::I128 => neg_checked!(i128),
-        _ => unreachable!("无符号类型已在函数入口拒绝"),
+        IntTy::U8 => parse_unsigned_int_lit::<u8>(&n, disp)?
+            .to_le_bytes()
+            .to_vec(),
+        IntTy::U16 => parse_unsigned_int_lit::<u16>(&n, disp)?
+            .to_le_bytes()
+            .to_vec(),
+        IntTy::U32 => parse_unsigned_int_lit::<u32>(&n, disp)?
+            .to_le_bytes()
+            .to_vec(),
+        IntTy::U64 | IntTy::Usize => parse_unsigned_int_lit::<u64>(&n, disp)?
+            .to_le_bytes()
+            .to_vec(),
+        IntTy::U128 => parse_unsigned_int_lit::<u128>(&n, disp)?
+            .to_le_bytes()
+            .to_vec(),
+        IntTy::I8 => parse_signed_int_lit::<i8>(&n, neg, i8::MAX as u128, disp, |m| {
+            (m as i8).wrapping_neg()
+        })?
+        .to_le_bytes()
+        .to_vec(),
+        IntTy::I16 => parse_signed_int_lit::<i16>(&n, neg, i16::MAX as u128, disp, |m| {
+            (m as i16).wrapping_neg()
+        })?
+        .to_le_bytes()
+        .to_vec(),
+        IntTy::I32 => parse_signed_int_lit::<i32>(&n, neg, i32::MAX as u128, disp, |m| {
+            (m as i32).wrapping_neg()
+        })?
+        .to_le_bytes()
+        .to_vec(),
+        IntTy::I64 | IntTy::Isize => {
+            parse_signed_int_lit::<i64>(&n, neg, i64::MAX as u128, disp, |m| {
+                (m as i64).wrapping_neg()
+            })?
+            .to_le_bytes()
+            .to_vec()
+        }
+        IntTy::I128 => parse_signed_int_lit::<i128>(&n, neg, i128::MAX as u128, disp, |m| {
+            (m as i128).wrapping_neg()
+        })?
+        .to_le_bytes()
+        .to_vec(),
     };
+
     Ok(ParsedInt { bytes, ty })
 }
 
@@ -213,13 +577,44 @@ impl FloatTy {
             _ => None,
         }
     }
+}
 
-    fn display(&self) -> &'static str {
-        match self {
-            Self::F32 => "f32",
-            Self::F64 => "f64",
-        }
+fn float_suffix_err(span: Span, suffix: &str) -> syn::Error {
+    syn::Error::new(
+        span,
+        format!("不支持的浮点后缀 {suffix:?}，可用：f32/f64（空后缀视为 f64）"),
+    )
+}
+
+fn non_finite_err(span: Span, type_name: &str) -> syn::Error {
+    syn::Error::new(
+        span,
+        format!("浮点字面量已上溢为无穷（{type_name}），请直接使用 INFINITY 常量而非宏"),
+    )
+}
+
+fn nan_err(span: Span) -> syn::Error {
+    syn::Error::new(span, "NaN 不能作为混淆输入（无字面量写法且语义不稳定）")
+}
+
+fn check_and_sign_f32(mag: f32, neg: bool, span: Span) -> syn::Result<f32> {
+    if mag.is_nan() {
+        return Err(nan_err(span));
     }
+    if !mag.is_finite() {
+        return Err(non_finite_err(span, "f32"));
+    }
+    Ok(if neg { -mag } else { mag })
+}
+
+fn check_and_sign_f64(mag: f64, neg: bool, span: Span) -> syn::Result<f64> {
+    if mag.is_nan() {
+        return Err(nan_err(span));
+    }
+    if !mag.is_finite() {
+        return Err(non_finite_err(span, "f64"));
+    }
+    Ok(if neg { -mag } else { mag })
 }
 
 /// 解析 `flN!` 输入：只接受浮点字面量（可选前导 `-`），拒绝表达式/路径/常量。
@@ -229,10 +624,57 @@ pub(crate) fn parse_float(input: TokenStream2) -> syn::Result<ParsedFloat> {
         expr,
         "flN! 只接受浮点字面量（如 3.14f32、-1.0、1e10，空后缀视为 f64)",
     )? {
-        (syn::Lit::Float(n), neg) => parse_lit_float(&n, neg),
-        // `5f32` 形态：整数 token + 浮点后缀，syn 可能判为 Lit::Int，引导至浮点处理。
+        (syn::Lit::Float(n), neg) => {
+            let ty = FloatTy::from_suffix(n.suffix())
+                .ok_or_else(|| float_suffix_err(n.span(), n.suffix()))?;
+            let bytes = match ty {
+                FloatTy::F32 => {
+                    let mag: f32 = n.base10_parse().map_err(|e| {
+                        syn::Error::new(n.span(), format!("浮点字面量解析失败：{e}"))
+                    })?;
+                    check_and_sign_f32(mag, neg, n.span())?
+                        .to_bits()
+                        .to_le_bytes()
+                        .to_vec()
+                }
+                FloatTy::F64 => {
+                    let mag: f64 = n.base10_parse().map_err(|e| {
+                        syn::Error::new(n.span(), format!("浮点字面量解析失败：{e}"))
+                    })?;
+                    check_and_sign_f64(mag, neg, n.span())?
+                        .to_bits()
+                        .to_le_bytes()
+                        .to_vec()
+                }
+            };
+            Ok(ParsedFloat { bytes, ty })
+        }
+        // `5f32` / `-5f32`：整数 token + 浮点后缀，syn 词法归入 Lit::Int。
         (syn::Lit::Int(n), neg) if n.suffix() == "f32" || n.suffix() == "f64" => {
-            parse_float_from_int_token(&n, neg)
+            let ty = FloatTy::from_suffix(n.suffix())
+                .ok_or_else(|| float_suffix_err(n.span(), n.suffix()))?;
+            let digits = n.base10_digits();
+            let bytes = match ty {
+                FloatTy::F32 => {
+                    let mag: f32 = digits.parse().map_err(|e| {
+                        syn::Error::new(n.span(), format!("浮点字面量解析失败：{e}"))
+                    })?;
+                    check_and_sign_f32(mag, neg, n.span())?
+                        .to_bits()
+                        .to_le_bytes()
+                        .to_vec()
+                }
+                FloatTy::F64 => {
+                    let mag: f64 = digits.parse().map_err(|e| {
+                        syn::Error::new(n.span(), format!("浮点字面量解析失败：{e}"))
+                    })?;
+                    check_and_sign_f64(mag, neg, n.span())?
+                        .to_bits()
+                        .to_le_bytes()
+                        .to_vec()
+                }
+            };
+            Ok(ParsedFloat { bytes, ty })
         }
         (lit, _) => Err(syn::Error::new_spanned(
             &lit,
@@ -241,378 +683,310 @@ pub(crate) fn parse_float(input: TokenStream2) -> syn::Result<ParsedFloat> {
     }
 }
 
-fn float_suffix_err(span: proc_macro2::Span, suffix: &str) -> syn::Error {
-    syn::Error::new(
-        span,
-        format!("不支持的浮点后缀 {suffix:?}，可用：f32/f64（空后缀视为 f64）"),
-    )
-}
+// ── 无符号整数类型的 `SeqUnit` 实现 ───────────────────────────────────────────
 
-fn non_finite_err(span: proc_macro2::Span, ty: FloatTy) -> syn::Error {
-    syn::Error::new(
-        span,
-        format!(
-            "浮点字面量已上溢为无穷（{}），请直接使用 INFINITY 常量而非宏",
-            ty.display()
-        ),
-    )
-}
+impl SeqUnit for u8 {
+    const ZERO: Self = 0;
+    const EXPECTED_DESC: &'static str = "字符串 \"...\"、C 字符串 c\"...\"、字节串 b\"...\"、字节数组 [0x41, b'B', ...]、重复数组 [0x90; 16] 或 concat!(...)";
 
-fn nan_err(span: proc_macro2::Span) -> syn::Error {
-    syn::Error::new(span, "NaN 不能作为混淆输入（无字面量写法且语义不稳定）")
-}
-
-/// 有限性检查 + `to_bits` 小端编码的公共尾段（`f32` / `f64` 均有 `is_finite` / `to_bits`，
-/// 宏展开后按具体类型解析；`nan` 式额外拒绝 NaN，供字面量形态使用，整数 token 形态不可能读出 NaN）。
-macro_rules! finish_float {
-    ($v:expr, $span:expr, $ty:expr) => {{
-        let v = $v;
-        if !v.is_finite() {
-            return Err(non_finite_err($span, $ty));
-        }
-        Ok(ParsedFloat {
-            bytes: v.to_bits().to_le_bytes().to_vec(),
-            ty: $ty,
-        })
-    }};
-    ($v:expr, $span:expr, $ty:expr, nan) => {{
-        let v = $v;
-        if v.is_nan() {
-            return Err(nan_err($span));
-        }
-        if !v.is_finite() {
-            return Err(non_finite_err($span, $ty));
-        }
-        Ok(ParsedFloat {
-            bytes: v.to_bits().to_le_bytes().to_vec(),
-            ty: $ty,
-        })
-    }};
-}
-
-/// 浮点字面量：`base10_parse` 处理下划线/指数/后缀，`neg` 控制是否取负；
-/// 取负后立即 `to_bits`，因此 `-0.0` 的符号位由 `-mag` 精确保留。
-fn parse_lit_float(n: &syn::LitFloat, neg: bool) -> syn::Result<ParsedFloat> {
-    let ty =
-        FloatTy::from_suffix(n.suffix()).ok_or_else(|| float_suffix_err(n.span(), n.suffix()))?;
-    match ty {
-        FloatTy::F32 => {
-            let mag: f32 = n
-                .base10_parse()
-                .map_err(|e| syn::Error::new(n.span(), format!("浮点字面量解析失败：{e}")))?;
-            finish_float!(if neg { -mag } else { mag }, n.span(), ty, nan)
-        }
-        FloatTy::F64 => {
-            let mag: f64 = n
-                .base10_parse()
-                .map_err(|e| syn::Error::new(n.span(), format!("浮点字面量解析失败：{e}")))?;
-            finish_float!(if neg { -mag } else { mag }, n.span(), ty, nan)
-        }
-    }
-}
-
-/// `5f32` / `-5f32` 防御分支：整数 token + 浮点后缀时按浮点解析。
-fn parse_float_from_int_token(n: &syn::LitInt, neg: bool) -> syn::Result<ParsedFloat> {
-    let ty =
-        FloatTy::from_suffix(n.suffix()).ok_or_else(|| float_suffix_err(n.span(), n.suffix()))?;
-    // 整数形态无小数点/指数，按对应浮点重解析其十进制数字。
-    let digits = n.base10_digits();
-    match ty {
-        FloatTy::F32 => {
-            let mag: f32 = digits
-                .parse()
-                .map_err(|e| syn::Error::new(n.span(), format!("浮点字面量解析失败：{e}")))?;
-            finish_float!(if neg { -mag } else { mag }, n.span(), ty)
-        }
-        FloatTy::F64 => {
-            let mag: f64 = digits
-                .parse()
-                .map_err(|e| syn::Error::new(n.span(), format!("浮点字面量解析失败：{e}")))?;
-            finish_float!(if neg { -mag } else { mag }, n.span(), ty)
-        }
-    }
-}
-
-/// 解析 `csN!` 输入：只接受 `"..."` / `c"..."` / `b"..."` 字面量，拒绝表达式/路径/函数调用。
-///
-/// 返回不含结尾 `\0` 的载荷字节；载荷中任何位置出现 NUL 即报错并给出下标
-/// （宏会追加唯一的结尾 NUL，故任何输入 NUL 都是内部 NUL）。
-pub(crate) fn parse_cstr(input: TokenStream2) -> syn::Result<Vec<u8>> {
-    let expr: syn::Expr = syn::parse2(input)?;
-    let (payload, span) = match unwrap_group(expr) {
-        syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(lit),
-            ..
-        }) => (lit.value().into_bytes(), lit.span()),
-        syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::CStr(lit),
-            ..
-        }) => (lit.value().as_bytes().to_vec(), lit.span()),
-        syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::ByteStr(lit),
-            ..
-        }) => (lit.value(), lit.span()),
-        other => {
+    fn from_elem_expr(expr: &syn::Expr, macro_name: &str) -> syn::Result<Self> {
+        let (lit, neg) = split_neg_ref(
+            expr,
+            &format!("{macro_name} 数组元素只接受 0..=255 整数字面量或字节字面量（如 b'A'）"),
+        )?;
+        if neg {
             return Err(syn::Error::new_spanned(
-                &other,
-                "csN! 只接受字符串/C 字符串/字节串字面量（如 \"hi\"、c\"hi\"、b\"hi\"），不支持表达式",
+                lit,
+                "负数不能用于无符号整数类型 u8",
             ));
         }
-    };
-    if let Some(pos) = payload.iter().position(|&b| b == 0) {
-        return Err(syn::Error::new(
-            span,
-            format!("C 字符串载荷不能包含内部 NUL（载荷下标 {pos}）"),
-        ));
+        match lit {
+            syn::Lit::Int(n) => parse_unsigned_int_lit::<u8>(n, "u8"),
+            syn::Lit::Byte(b) => Ok(b.value()),
+            other => Err(syn::Error::new_spanned(
+                other,
+                format!("{macro_name} 数组元素只接受 0..=255 整数字面量或字节字面量（如 b'A'）"),
+            )),
+        }
     }
-    Ok(payload)
-}
 
-/// 解析后的宽字符串：UTF-16 码元序列（不含自动追加的结尾 NUL）。
-pub(crate) struct ParsedWide {
-    pub(crate) units: Vec<u16>,
-}
-
-/// 解析后的宽 C 字符串：UTF-16 码元序列（已含唯一结尾 `0`）。
-pub(crate) struct ParsedCWide {
-    pub(crate) units: Vec<u16>,
-}
-
-/// 解析 `wN!` 输入：只接受字符串字面量 `"..."`，按 UTF-16 展开，不追加结尾 `0u16`。
-///
-/// 与 `cwN!` 不同：不限制内部 NUL（`U+0000` 作为普通码元保留），也不自动追加
-/// 结尾 NUL；`N` 即码元数，空串 `N = 0`。
-pub(crate) fn parse_wstr(input: TokenStream2) -> syn::Result<ParsedWide> {
-    let (_lit, units) = parse_wide_literal(input, "wN!")?;
-    Ok(ParsedWide { units })
-}
-
-/// 解析 `cwN!` 输入：只接受字符串字面量 `"..."`，按 UTF-16 展开后追加结尾 `0u16`。
-///
-/// 载荷中任何位置出现 `U+0000` 即报错并给出码元下标（宏会追加唯一的结尾 NUL，
-/// 故任何输入 NUL 都是内部 NUL），与 `csN!` 的 NUL 语义一致。
-pub(crate) fn parse_cwstr(input: TokenStream2) -> syn::Result<ParsedCWide> {
-    let (lit, mut units) = parse_wide_literal(input, "cwN!")?;
-    if let Some(pos) = units.iter().position(|&u| u == 0) {
-        return Err(syn::Error::new(
-            lit.span(),
-            format!("宽 C 字符串载荷不能包含内部 NUL（码元下标 {pos}）"),
-        ));
+    fn from_str_lit(lit: &syn::LitStr, _macro_name: &str) -> syn::Result<Vec<Self>> {
+        Ok(lit.value().into_bytes())
     }
-    units.push(0);
-    Ok(ParsedCWide { units })
-}
 
-/// 宽字符串字面量解析与 UTF-16 编码的共用逻辑；`macro_name` 仅用于错误信息。
-fn parse_wide_literal(
-    input: TokenStream2,
-    macro_name: &str,
-) -> syn::Result<(syn::LitStr, Vec<u16>)> {
-    let expr: syn::Expr = syn::parse2(input)?;
-    let lit = match unwrap_group(expr) {
-        syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(lit),
-            ..
-        }) => lit,
-        other => {
-            return Err(syn::Error::new_spanned(
-                &other,
-                format!("{macro_name} 只接受字符串字面量（如 \"hi\"、\"你好\"），不支持表达式"),
+    fn from_cstr_lit(lit: &syn::LitCStr, _macro_name: &str) -> syn::Result<Vec<Self>> {
+        Ok(lit.value().into_bytes_with_nul())
+    }
+
+    fn from_byte_str_lit(lit: &syn::LitByteStr, _macro_name: &str) -> syn::Result<Vec<Self>> {
+        Ok(lit.value())
+    }
+
+    fn validate_utf8(units: &[Self], span: Span, macro_name: &str) -> syn::Result<()> {
+        if let Err(e) = std::str::from_utf8(units) {
+            return Err(syn::Error::new(
+                span,
+                format!(
+                    "{macro_name} 字节序列不是合法 UTF-8（错误位置：字节下标 {}）",
+                    e.valid_up_to()
+                ),
             ));
         }
-    };
-    let units: Vec<u16> = lit.value().encode_utf16().collect();
-    Ok((lit, units))
+        Ok(())
+    }
+
+    fn push_le_bytes(self, out: &mut Vec<u8>) {
+        out.push(self);
+    }
 }
 
-/// 解开 `macro_rules!` 元变量（`:literal` / `:expr`）转发产生的不可见 `None` 分组。
-///
-/// `syn::Expr` 为保留表达式优先级会把它保留为 `Expr::Group`；所有基于 `Expr`
-/// 的解析入口（`iN!` / `flN!` / `csN!` / `bN!` / `wN!` / `cwN!`）都必须先解包，
-/// 否则用户把宏再包一层 `macro_rules!` 时会误报“不支持表达式”。
-fn unwrap_group(expr: syn::Expr) -> syn::Expr {
-    let mut expr = expr;
-    loop {
-        match expr {
-            syn::Expr::Group(group) => expr = *group.expr,
-            other => return other,
+impl SeqUnit for u16 {
+    const ZERO: Self = 0;
+    const EXPECTED_DESC: &'static str = "字符串 \"...\"、UTF-8 C 字符串 c\"...\"、字节串 b\"...\"、u16 码元数组 [0x0048, 'A', b'B', ...]、重复数组 [0u16; 16] 或 concat!(...)";
+
+    fn from_elem_expr(expr: &syn::Expr, macro_name: &str) -> syn::Result<Self> {
+        let (lit, neg) = split_neg_ref(
+            expr,
+            &format!(
+                "{macro_name} 数组元素只接受 0..=65535 整数字面量、BMP 字符字面量（如 'A'）或字节字面量（如 b'A'）"
+            ),
+        )?;
+        if neg {
+            return Err(syn::Error::new_spanned(
+                lit,
+                "负数不能用于无符号整数类型 u16",
+            ));
+        }
+        match lit {
+            syn::Lit::Int(n) => parse_unsigned_int_lit::<u16>(n, "u16"),
+            syn::Lit::Byte(b) => Ok(u16::from(b.value())),
+            syn::Lit::Char(ch) => u16::try_from(ch.value() as u32).map_err(|_| {
+                syn::Error::new_spanned(
+                    ch,
+                    "字符超出 UTF-16 基本多文种平面（U+FFFF），请改用字符串字面量以自动编码代理对",
+                )
+            }),
+            other => Err(syn::Error::new_spanned(
+                other,
+                format!(
+                    "{macro_name} 数组元素只接受 0..=65535 整数字面量、BMP 字符字面量（如 'A'）或字节字面量（如 b'A'）"
+                ),
+            )),
         }
     }
-}
 
-/// `unwrap_group` 的引用版本，供数组元素等只需借用、不宜 clone 的场景使用。
-fn unwrap_group_ref(mut expr: &syn::Expr) -> &syn::Expr {
-    loop {
-        match expr {
-            syn::Expr::Group(group) => expr = &*group.expr,
-            other => return other,
-        }
+    fn from_str_lit(lit: &syn::LitStr, _macro_name: &str) -> syn::Result<Vec<Self>> {
+        Ok(lit.value().encode_utf16().collect())
+    }
+
+    fn from_cstr_lit(lit: &syn::LitCStr, macro_name: &str) -> syn::Result<Vec<Self>> {
+        let cstr = lit.value();
+        let s = cstr.to_str().map_err(|_| {
+            syn::Error::new_spanned(
+                lit,
+                format!("{macro_name} 宽字符串模式要求 c\"...\" 必须为合法 UTF-8"),
+            )
+        })?;
+        Ok(s.encode_utf16().chain(std::iter::once(0)).collect())
+    }
+
+    fn from_byte_str_lit(lit: &syn::LitByteStr, _macro_name: &str) -> syn::Result<Vec<Self>> {
+        Ok(lit.value().into_iter().map(u16::from).collect())
+    }
+
+    fn push_le_bytes(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
     }
 }
 
-/// 解析 `sN!` 输入：只接受字符串字面量 `"..."`。
-pub(crate) fn parse_str(input: TokenStream2) -> syn::Result<String> {
-    // `LitStr` 属于底层 Token 解析，`syn` 游标会自动穿透 `Delimiter::None`
-    // 隐式分组，因此无需像 `syn::Expr` 入口那样显式 `unwrap_group`。
-    syn::parse2::<syn::LitStr>(input).map(|lit| lit.value())
-}
+macro_rules! impl_scalar_seq_unit {
+    ($($ty:ty => $name:literal, $char_to_unit:expr),* $(,)?) => {
+        $(
+            impl SeqUnit for $ty {
+                const ZERO: Self = 0;
+                const EXPECTED_DESC: &'static str = concat!(
+                    "字符串 \"...\"、UTF-8 C 字符串 c\"...\"、字节串 b\"...\"、",
+                    $name,
+                    " 码元数组 [0x41, 'A', b'B', ...]、重复数组 [0",
+                    $name,
+                    "; 16] 或 concat!(...)"
+                );
 
-/// 解析 `[0x41, 66, ...]` 形式的 `u8` 整数字面量数组（供 `bN!` 与 `build_key` 共用）。
-fn parse_byte_array_lit(arr: &syn::ExprArray) -> syn::Result<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(arr.elems.len());
-    for elem in &arr.elems {
-        match unwrap_group_ref(elem) {
-            syn::Expr::Lit(syn::ExprLit {
-                lit: syn::Lit::Int(n),
-                ..
-            }) => match n.base10_parse::<u8>() {
-                Ok(b) => bytes.push(b),
-                Err(_) => {
-                    return Err(syn::Error::new_spanned(
-                        n,
-                        "字节数组元素必须在 0..=255 范围内",
-                    ));
-                }
-            },
-            other => {
-                return Err(syn::Error::new_spanned(
-                    other,
-                    "字节数组只接受 0..=255 的整数字面量",
-                ));
-            }
-        }
-    }
-    Ok(bytes)
-}
-
-/// 解析 `bN!` 输入：`b"..."` 字节串或 `[0x41, 66, ...]` 数组（元素须为 0..=255 的整数字面量）。
-pub(crate) fn parse_bytes(input: TokenStream2) -> syn::Result<Vec<u8>> {
-    let expr: syn::Expr = syn::parse2(input)?;
-    match unwrap_group(expr) {
-        // 1. b"..." 字节串形式
-        syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::ByteStr(lit),
-            ..
-        }) => Ok(lit.value()),
-        // 2. [0x41, 66, ...] 字节数组形式
-        syn::Expr::Array(arr) => parse_byte_array_lit(&arr),
-        other => Err(syn::Error::new_spanned(
-            &other,
-            "bN! 只接受字节串字面量 b\"...\" 或字节数组 [0x41, 66, ...]，不支持表达式",
-        )),
-    }
-}
-
-/// 解析后的 `dN!` 载荷：`u32` 整数字面量数组。
-pub(crate) struct ParsedDWords {
-    pub(crate) words: Vec<u32>,
-}
-
-/// 解析后的 `qN!` 载荷：`u64` 整数字面量数组。
-pub(crate) struct ParsedQWords {
-    pub(crate) words: Vec<u64>,
-}
-
-/// `dN!` / `qN!` 数组元素的公共解析：只接受整数字面量，按目标类型做范围校验。
-///
-/// 允许空后缀与任意整数后缀（值须落在目标类型范围内），拒绝浮点后缀、
-/// 负数与表达式；`macro_name` 仅用于错误文案。
-macro_rules! parse_word_array_lit {
-    ($arr:expr, $ty:ty, $macro_name:literal) => {{
-        let mut words = Vec::with_capacity($arr.elems.len());
-        for elem in &$arr.elems {
-            match unwrap_group_ref(elem) {
-                syn::Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Int(n),
-                    ..
-                }) => {
-                    if IntTy::from_suffix(n.suffix()).is_none() {
+                fn from_elem_expr(expr: &syn::Expr, macro_name: &str) -> syn::Result<Self> {
+                    let (lit, neg) = split_neg_ref(
+                        expr,
+                        &format!(
+                            "{macro_name} 数组元素只接受 {} 整数字面量、字符字面量（如 'A'）或字节字面量（如 b'A'）",
+                            $name
+                        ),
+                    )?;
+                    if neg {
                         return Err(syn::Error::new_spanned(
-                            n,
-                            format!(
-                                "{} 数组元素只接受整数字面量，不支持后缀 {:?}",
-                                $macro_name,
-                                n.suffix()
-                            ),
+                            lit,
+                            concat!("负数不能用于无符号整数类型 ", $name),
                         ));
                     }
-                    match n.base10_parse::<$ty>() {
-                        Ok(v) => words.push(v),
-                        Err(_) => {
-                            return Err(syn::Error::new_spanned(
-                                n,
-                                format!("{} 数组元素超出 {} 范围", $macro_name, stringify!($ty)),
-                            ));
-                        }
+                    match lit {
+                        syn::Lit::Int(n) => parse_unsigned_int_lit::<$ty>(n, $name),
+                        syn::Lit::Byte(b) => Ok(<$ty>::from(b.value())),
+                        syn::Lit::Char(ch) => Ok(($char_to_unit)(ch.value())),
+                        other => Err(syn::Error::new_spanned(
+                            other,
+                            format!(
+                                "{macro_name} 数组元素只接受 {} 整数字面量、字符字面量（如 'A'）或字节字面量（如 b'A'）",
+                                $name
+                            ),
+                        )),
                     }
                 }
-                other => {
-                    return Err(syn::Error::new_spanned(
-                        other,
-                        format!("{} 数组元素只接受整数字面量", $macro_name),
-                    ));
+
+                fn from_str_lit(lit: &syn::LitStr, _macro_name: &str) -> syn::Result<Vec<Self>> {
+                    Ok(lit.value().chars().map($char_to_unit).collect())
+                }
+
+                fn from_cstr_lit(lit: &syn::LitCStr, macro_name: &str) -> syn::Result<Vec<Self>> {
+                    let cstr = lit.value();
+                    let s = cstr.to_str().map_err(|_| {
+                        syn::Error::new_spanned(
+                            lit,
+                            format!("{macro_name} 要求 c\"...\" 必须为合法 UTF-8"),
+                        )
+                    })?;
+                    Ok(s.chars()
+                        .map($char_to_unit)
+                        .chain(std::iter::once(0))
+                        .collect())
+                }
+
+                fn from_byte_str_lit(
+                    lit: &syn::LitByteStr,
+                    _macro_name: &str,
+                ) -> syn::Result<Vec<Self>> {
+                    Ok(lit.value().into_iter().map(<$ty>::from).collect())
+                }
+
+                fn push_le_bytes(self, out: &mut Vec<u8>) {
+                    out.extend_from_slice(&self.to_le_bytes());
                 }
             }
+        )*
+    };
+}
+
+impl_scalar_seq_unit!(
+    u32  => "u32",  |ch: char| ch as u32,
+    u64  => "u64",  |ch: char| u64::from(ch as u32),
+    u128 => "u128", |ch: char| u128::from(ch as u32),
+);
+
+// ── 声明式策略定义与各类序列解析入口 ──────────────────────────────────────────
+
+const POLICY_STR: SeqPolicy = SeqPolicy {
+    macro_name: "sN!",
+    nul: NulPolicy::None,
+    allow_empty: true,
+    require_utf8: true,
+};
+
+const POLICY_CSTR: SeqPolicy = SeqPolicy {
+    macro_name: "csN!",
+    nul: NulPolicy::CStyle,
+    allow_empty: true,
+    require_utf8: false,
+};
+
+const POLICY_BYTES: SeqPolicy = SeqPolicy {
+    macro_name: "bN!",
+    nul: NulPolicy::None,
+    allow_empty: true,
+    require_utf8: false,
+};
+
+const POLICY_WORDS: SeqPolicy = SeqPolicy {
+    macro_name: "wN!",
+    nul: NulPolicy::None,
+    allow_empty: true,
+    require_utf8: false,
+};
+
+const POLICY_CWORDS: SeqPolicy = SeqPolicy {
+    macro_name: "cwN!",
+    nul: NulPolicy::CStyle,
+    allow_empty: true,
+    require_utf8: false,
+};
+
+const POLICY_BUILD_KEY: SeqPolicy = SeqPolicy {
+    macro_name: "build_key",
+    nul: NulPolicy::None,
+    allow_empty: true,
+    require_utf8: false,
+};
+
+/// 解析 `sN!` 输入：支持 `"..."`、UTF-8 校验后的 `c"..."`/`b"..."`/`[u8]`/`[val; count]` 及 `concat!(...)`。
+pub(crate) fn parse_str(input: TokenStream2) -> syn::Result<ParsedSeq<u8>> {
+    parse_seq::<u8>(input, &POLICY_STR)
+}
+
+/// 解析 `csN!` 输入：支持 `"..."` / `c"..."` / `b"..."` / `[u8]` / `[val; count]` / `concat!(...)`，禁止内部 NUL 并确保末尾以 `\0` 结尾。
+pub(crate) fn parse_cstr(input: TokenStream2) -> syn::Result<ParsedSeq<u8>> {
+    parse_seq::<u8>(input, &POLICY_CSTR)
+}
+
+/// 解析 `bN!` 输入：支持 `"..."` / `c"..."` / `b"..."` / `[u8]` / `[val; count]` / `concat!(...)`。
+pub(crate) fn parse_bytes(input: TokenStream2) -> syn::Result<ParsedSeq<u8>> {
+    parse_seq::<u8>(input, &POLICY_BYTES)
+}
+
+/// 解析 `wN!` 输入：展开为 UTF-16 码元序列（不限制内部零值，不额外追加结尾 `0u16`；`c"..."` 自带结尾 `0u16`）。
+pub(crate) fn parse_words(input: TokenStream2) -> syn::Result<ParsedSeq<u16>> {
+    parse_seq::<u16>(input, &POLICY_WORDS)
+}
+
+/// 解析 `cwN!` 输入：展开为 UTF-16 码元序列（禁止内部 `0u16`，若尚未以 `0u16` 结尾则末尾追加唯一 `0u16`）。
+pub(crate) fn parse_cwords(input: TokenStream2) -> syn::Result<ParsedSeq<u16>> {
+    parse_seq::<u16>(input, &POLICY_CWORDS)
+}
+
+/// 批量生成指定无符号码元类型的全形态序列解析函数（`"..."` / `c"..."` / `b"..."` / `[...]` / `[val; count]` / `concat!(...)`）。
+macro_rules! def_typed_array_parser {
+    ($fn_name:ident, $macro_name:literal, $ty:ty) => {
+        #[allow(dead_code)]
+        pub(crate) fn $fn_name(input: TokenStream2) -> syn::Result<ParsedSeq<$ty>> {
+            const POLICY: SeqPolicy = SeqPolicy {
+                macro_name: $macro_name,
+                nul: NulPolicy::None,
+                allow_empty: true,
+                require_utf8: false,
+            };
+            parse_seq::<$ty>(input, &POLICY)
         }
-        words
-    }};
+    };
 }
 
-/// 解析 `dN!` 输入：只接受 `[1, 0xDEAD_BEEF, ...]` 形式的 `u32` 整数字面量数组。
-pub(crate) fn parse_dwords(input: TokenStream2) -> syn::Result<ParsedDWords> {
-    let expr: syn::Expr = syn::parse2(input)?;
-    match unwrap_group(expr) {
-        syn::Expr::Array(arr) => Ok(ParsedDWords {
-            words: parse_word_array_lit!(arr, u32, "dN!"),
-        }),
-        other => Err(syn::Error::new_spanned(
-            &other,
-            "dN! 只接受 u32 整数字面量数组（如 [0xDEAD_BEEF, 1u32]），不支持表达式",
-        )),
-    }
-}
-
-/// 解析 `qN!` 输入：只接受 `[1, 0x0123_4567_89AB_CDEF, ...]` 形式的 `u64` 整数字面量数组。
-pub(crate) fn parse_qwords(input: TokenStream2) -> syn::Result<ParsedQWords> {
-    let expr: syn::Expr = syn::parse2(input)?;
-    match unwrap_group(expr) {
-        syn::Expr::Array(arr) => Ok(ParsedQWords {
-            words: parse_word_array_lit!(arr, u64, "qN!"),
-        }),
-        other => Err(syn::Error::new_spanned(
-            &other,
-            "qN! 只接受 u64 整数字面量数组（如 [0x0123_4567_89AB_CDEF, 1u64]），不支持表达式",
-        )),
-    }
-}
+def_typed_array_parser!(parse_dwords, "dN!", u32);
+def_typed_array_parser!(parse_qwords, "qN!", u64);
+def_typed_array_parser!(parse_dqwords, "dqN!", u128);
 
 /// 解析 `fN!` 输入：路径字面量相对被编译 crate 的 `CARGO_MANIFEST_DIR` 读入文件
 /// （与 `include_bytes!` 一致）；文件缺失或不可读时报错。
-pub(crate) fn parse_file(input: TokenStream2) -> syn::Result<Vec<u8>> {
+pub(crate) fn parse_file(input: TokenStream2) -> syn::Result<ParsedSeq<u8>> {
     let path_lit: syn::LitStr = syn::parse2(input)?;
     let rel = path_lit.value();
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
     let full = std::path::Path::new(&manifest_dir).join(&rel);
-    std::fs::read(&full).map_err(|e| {
+    let bytes = std::fs::read(&full).map_err(|e| {
         syn::Error::new(
             path_lit.span(),
             format!("无法读取文件 {}: {e}", full.display()),
         )
-    })
+    })?;
+    Ok(ParsedSeq { units: bytes })
 }
 
 // ── `({ ... }, 载荷)` 与 `({ ... }, { ... }, 载荷)` 通用花括号前缀解析骨架 ─────
 
-use crate::core::{TIER_BALANCED, TierParams};
-use proc_macro2::{Delimiter, TokenTree};
-use std::collections::HashSet;
-use std::ops::RangeInclusive;
-use syn::parse::{Parse, ParseStream, Parser};
-
-/// 解开 `macro_rules!` 元变量转发（`:literal` / `:expr`）产生的不可见 `None` 分组。
-///
-/// 与 `unwrap_group` 不同：本函数作用于裸 `TokenTree`（花括号块前缀拆解需在
-/// `syn::Expr` 解析之前识别花括号分组，不能走 `syn::Expr` 入口）。
+/// 解开 `macro_rules!` 元变量转发（`:literal` / `:expr`）产生的不可见 `None` 分组（裸 `TokenTree` 版）。
 fn unwrap_none_tt(mut tt: TokenTree) -> TokenTree {
     while let TokenTree::Group(g) = &tt {
         if g.delimiter() == Delimiter::None {
@@ -644,7 +1018,7 @@ fn split_payload_after_brace(
         }
         None => {
             return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
+                Span::call_site(),
                 format!("{macro_name} 缺少载荷参数，用法：{usage}"),
             ));
         }
@@ -653,7 +1027,7 @@ fn split_payload_after_brace(
     let rest: TokenStream2 = iter.collect();
     if rest.is_empty() {
         return Err(syn::Error::new(
-            proc_macro2::Span::call_site(),
+            Span::call_site(),
             format!("{macro_name} 逗号后缺少字面量载荷参数"),
         ));
     }
@@ -668,12 +1042,12 @@ fn split_braced_prefix<T>(
     block_name: &str,
     block_syntax: &str,
     usage: &str,
-    parse_block: impl FnOnce(TokenStream2, proc_macro2::Span) -> syn::Result<T>,
+    parse_block: impl FnOnce(TokenStream2, Span) -> syn::Result<T>,
 ) -> syn::Result<(T, TokenStream2)> {
     let mut iter = input.into_iter();
     let Some(first) = iter.next() else {
         return Err(syn::Error::new(
-            proc_macro2::Span::call_site(),
+            Span::call_site(),
             format!("{macro_name} 缺少参数，用法：{usage}"),
         ));
     };
@@ -726,7 +1100,6 @@ fn parse_kv_fields(
                 ));
             }
 
-            // 同时兼容 `key: val` 与 `key = val`
             if input.peek(syn::Token![:]) {
                 input.parse::<syn::Token![:]>()?;
             } else if input.peek(syn::Token![=]) {
@@ -737,7 +1110,6 @@ fn parse_kv_fields(
 
             on_field(&key, &key_str, input)?;
 
-            // 允许逗号分隔及尾随逗号
             if input.peek(syn::Token![,]) {
                 input.parse::<syn::Token![,]>()?;
             } else if !input.is_empty() {
@@ -753,10 +1125,6 @@ fn parse_kv_fields(
 // ── `*_user!` 自定义档：`({ key: val, ... }, 载荷)` 解析 ─────────────────────
 
 /// 提取所有 `*_user!` 宏的公共前缀：`({ key: val, ... }, <rest...>)` → `(TierParams, rest)`。
-///
-/// `s_fmt_user!` 直接使用返回的 `rest` 作为格式串与变长参数流（尾随逗号由
-/// `sfmt` 的 `FormatArgs` 语义处理）；其余单载荷宏通过 [`split_user_input`]
-/// 进一步剥离可选的末尾逗号。
 pub(crate) fn split_user_prefix(
     input: TokenStream2,
     macro_name: &str,
@@ -773,9 +1141,6 @@ pub(crate) fn split_user_prefix(
 }
 
 /// 拆分单载荷宏 `*_user!({ <overrides> }, <payload> $(,)?)` 的顶层输入。
-///
-/// 返回 `(载荷 TokenStream, 覆盖后的 TierParams)`。允许多行书写时载荷末尾
-/// 带一个可选的尾随逗号：`s_user!({ ... }, "hi",)`。
 pub(crate) fn split_user_input(
     input: TokenStream2,
     macro_name: &str,
@@ -814,10 +1179,7 @@ fn parse_opt_bool_field(input: ParseStream, field: &str) -> syn::Result<Option<b
 }
 
 /// 解析花括号内部的 `key: value` 或 `key = value` 序列，以 `TIER_BALANCED` 为底覆盖。
-fn parse_tier_overrides(
-    stream: TokenStream2,
-    brace_span: proc_macro2::Span,
-) -> syn::Result<TierParams> {
+fn parse_tier_overrides(stream: TokenStream2, brace_span: Span) -> syn::Result<TierParams> {
     let mut tier = TIER_BALANCED;
     parse_kv_fields(
         stream,
@@ -883,13 +1245,11 @@ fn parse_tier_overrides(
             Ok(())
         },
         |seen, input| {
-            // 反反汇编注入依赖 `anti-disassembly` 特性：未启用时相关配置是静默 no-op，
-            // 显式配置只会造成误解，直接拒绝。
             if !cfg!(feature = "anti-disassembly")
                 && seen.iter().any(|k| k.starts_with("anti_disasm"))
             {
                 return Err(input.error(
-                    "当前构建未启用 anti-disassembly 特性，不能配置 anti_disasm_* 字段（请在 obfstr2 上启用默认特性后重试）",
+                    "当前构建未启用 anti-disassembly 特性，不能配置 anti_disasm_* 字段（请在 obfstr2 上启用anti-disassembly特性后重试）",
                 ));
             }
             Ok(())
@@ -908,8 +1268,6 @@ fn parse_u8_field(input: ParseStream, field: &str) -> syn::Result<u8> {
         .map_err(|_| syn::Error::new_spanned(&lit, format!("`{field}` 超出 u8 (0..=255) 范围")))
 }
 
-/// 解析 f64 字段：兼容 `1.5` 浮点字面量与 `2` 整数字面量两种写法
-/// （syn 将 `5f32` 记为整数 token，`peek(syn::LitFloat)` 无法可靠区分，故统一走 `syn::Lit`）。
 fn parse_f64_field(input: ParseStream, field: &str) -> syn::Result<f64> {
     let lit: syn::Lit = input.parse().map_err(|_| {
         input.error(format!(
@@ -1006,9 +1364,7 @@ pub(crate) fn split_key_input(
 
 /// 提取 `*_key_user!` 宏的双花括号前缀（密钥块在前，用户配置块在后）：
 ///
-/// 同时兼容两种写法：
-/// - 逗号分隔：`macro!({ build_key: ..., run_key: ... }, { key: val, ... }, <rest...>)`
-/// - 紧邻花括号：`macro!({ build_key: ..., run_key: ... } { key: val, ... }, <rest...>)`
+/// 同时兼容逗号分隔与紧邻花括号两种写法。
 pub(crate) fn split_key_user_prefix(
     input: TokenStream2,
     macro_name: &str,
@@ -1021,7 +1377,7 @@ pub(crate) fn split_key_user_prefix(
     // 1. 解析第一个花括号块：密钥配置 `{ build_key, run_key }`
     let Some(first) = iter.next() else {
         return Err(syn::Error::new(
-            proc_macro2::Span::call_site(),
+            Span::call_site(),
             format!("{macro_name} 缺少参数，用法：{usage}"),
         ));
     };
@@ -1042,7 +1398,7 @@ pub(crate) fn split_key_user_prefix(
     // 2. 解析第二个花括号块：用户配置 `{ key: val, ... }`（允许两花括号之间带或不带逗号 `,`）
     let Some(next_tt) = iter.next() else {
         return Err(syn::Error::new(
-            proc_macro2::Span::call_site(),
+            Span::call_site(),
             format!("{macro_name} 缺少配置块与载荷参数，用法：{usage}"),
         ));
     };
@@ -1051,7 +1407,7 @@ pub(crate) fn split_key_user_prefix(
             Some(tt) => unwrap_none_tt(tt),
             None => {
                 return Err(syn::Error::new(
-                    proc_macro2::Span::call_site(),
+                    Span::call_site(),
                     format!("{macro_name} 密钥块逗号后缺少配置块与载荷参数，用法：{usage}"),
                 ));
             }
@@ -1075,8 +1431,6 @@ pub(crate) fn split_key_user_prefix(
 }
 
 /// 拆分单载荷宏 `*_key_user!({ <keys> } $(,)? { <overrides> }, <payload> $(,)?)` 的顶层输入。
-///
-/// 返回 `(载荷 TokenStream, KeyPair, 覆盖后的 TierParams)`。
 pub(crate) fn split_key_user_input(
     input: TokenStream2,
     macro_name: &str,
@@ -1088,7 +1442,7 @@ pub(crate) fn split_key_user_input(
 /// 解析花括号内部的 `build_key` 与 `run_key` 键值对。
 fn parse_key_pair(
     stream: TokenStream2,
-    brace_span: proc_macro2::Span,
+    brace_span: Span,
     macro_name: &str,
 ) -> syn::Result<KeyPair> {
     let mut build_key = None;
@@ -1138,43 +1492,24 @@ fn parse_key_pair(
     })
 }
 
-/// 解析 `build_key`：支持 `"..."`、`b"..."`、`[0x12, 0x34, ...]` 字节数组及 `env!("VAR")`。
+/// 解析 `build_key`：支持 `env!("VAR")` 或任意 `u8` 序列形态。
 fn parse_build_key(expr: syn::Expr) -> syn::Result<(Vec<u8>, Option<syn::LitStr>)> {
-    let span = syn::spanned::Spanned::span(&expr);
-    let (bytes, env_lit) = match unwrap_group(expr) {
-        // 1. 字符串字面量 "..."
-        syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(s),
-            ..
-        }) => (s.value().into_bytes(), None),
-
-        // 2. 字节串字面量 b"..."
-        syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::ByteStr(b),
-            ..
-        }) => (b.value(), None),
-
-        // 3. 字节数组字面量 [0x12, 0x34, ...]
-        syn::Expr::Array(arr) => (parse_byte_array_lit(&arr)?, None),
-
-        // 4. 编译期环境变量宏 env!("VAR") 或 env!("VAR", "自定义错误")
-        syn::Expr::Macro(syn::ExprMacro { mac, .. }) if is_env_macro(&mac.path) => {
-            eval_env_macro(&mac)?
+    let span = expr.span();
+    if let syn::Expr::Macro(syn::ExprMacro { mac, .. }) = unwrap_group_ref(&expr)
+        && is_env_macro(&mac.path)
+    {
+        let (bytes, env_lit) = eval_env_macro(mac)?;
+        if bytes.is_empty() {
+            return Err(syn::Error::new(span, "`build_key` 密钥内容不能为空"));
         }
-
-        other => {
-            return Err(syn::Error::new_spanned(
-                &other,
-                "`build_key` 只接受字符串字面量 `\"...\"`、字节串字面量 `b\"...\"`、字节数组 `[0x12, ...]` 或 `env!(\"...\")`",
-            ));
-        }
-    };
-
-    if bytes.is_empty() {
-        return Err(syn::Error::new(span, "`build_key` 密钥内容不能为空"));
+        return Ok((bytes, env_lit));
     }
 
-    Ok((bytes, env_lit))
+    let seq = parse_seq_from_expr::<u8>(&expr, &POLICY_BUILD_KEY)?;
+    if seq.units.is_empty() {
+        return Err(syn::Error::new(span, "`build_key` 密钥内容不能为空"));
+    }
+    Ok((seq.units, None))
 }
 
 /// 判断宏路径是否为 `env!` / `std::env!` / `core::env!`。
@@ -1254,9 +1589,6 @@ fn validate_run_key(expr: syn::Expr) -> syn::Result<syn::Expr> {
 }
 
 /// 递归检测表达式是否在编译期退化为硬编码字面量。
-///
-/// 穿透引用、切片、纯视图方法调用、括号、数组、代码块、分支及常量宏，
-/// 防止 `b"key"`、`"key".as_bytes()`、`&[0x12, 0x34]`、`&b"key"[..]`、`env!(...)` 等硬编码形式混入。
 fn is_compile_time_literal_key(expr: &syn::Expr) -> bool {
     match unwrap_group_ref(expr) {
         syn::Expr::Lit(_) => true,
@@ -1313,7 +1645,6 @@ fn is_compile_time_literal_key(expr: &syn::Expr) -> bool {
 
         syn::Expr::Call(c) => match unwrap_group_ref(&c.func) {
             syn::Expr::Closure(cl) => is_compile_time_literal_key(&cl.body),
-            // `(|| b"key")()`：`syn` 将带括号的闭包保留为 `Expr::Paren`
             syn::Expr::Paren(p) => matches!(
                 unwrap_group_ref(&p.expr),
                 syn::Expr::Closure(cl) if is_compile_time_literal_key(&cl.body)
@@ -1333,19 +1664,24 @@ fn is_compile_time_literal_key(expr: &syn::Expr) -> bool {
     }
 }
 
+// ── 批量派生 `*_user` / `*_key` / `*_key_user` 组合入口 ───────────────────────
+
 macro_rules! def_combined_parsers {
     ($(($user_fn:ident, $user_mac:literal, $key_fn:ident, $key_user_fn:ident, $key_user_mac:literal, $parse_fn:ident -> $ret:ty)),* $(,)?) => {
         $(
+            #[allow(dead_code)]
             pub(crate) fn $user_fn(input: TokenStream2) -> syn::Result<($ret, TierParams)> {
                 let (payload, tier) = split_user_input(input, $user_mac)?;
                 Ok(($parse_fn(payload)?, tier))
             }
 
+            #[allow(dead_code)]
             pub(crate) fn $key_fn(input: TokenStream2, macro_name: &str) -> syn::Result<($ret, KeyPair)> {
                 let (payload, keys) = split_key_input(input, macro_name)?;
                 Ok(($parse_fn(payload)?, keys))
             }
 
+            #[allow(dead_code)]
             pub(crate) fn $key_user_fn(input: TokenStream2) -> syn::Result<($ret, KeyPair, TierParams)> {
                 let (payload, keys, tier) = split_key_user_input(input, $key_user_mac)?;
                 Ok(($parse_fn(payload)?, keys, tier))
@@ -1355,14 +1691,15 @@ macro_rules! def_combined_parsers {
 }
 
 def_combined_parsers! {
-    (parse_str_user,   "s_user!",  parse_str_key,   parse_str_key_user,   "s_key_user!",  parse_str   -> String),
-    (parse_bytes_user, "b_user!",  parse_bytes_key, parse_bytes_key_user, "b_key_user!",  parse_bytes -> Vec<u8>),
-    (parse_dwords_user, "d_user!", parse_dwords_key, parse_dwords_key_user, "d_key_user!", parse_dwords -> ParsedDWords),
-    (parse_qwords_user, "q_user!", parse_qwords_key, parse_qwords_key_user, "q_key_user!", parse_qwords -> ParsedQWords),
-    (parse_file_user,  "f_user!",  parse_file_key,  parse_file_key_user,  "f_key_user!",  parse_file  -> Vec<u8>),
-    (parse_int_user,   "i_user!",  parse_int_key,   parse_int_key_user,   "i_key_user!",  parse_int   -> ParsedInt),
-    (parse_float_user, "fl_user!", parse_float_key, parse_float_key_user, "fl_key_user!", parse_float -> ParsedFloat),
-    (parse_cstr_user,  "cs_user!", parse_cstr_key,  parse_cstr_key_user,  "cs_key_user!", parse_cstr  -> Vec<u8>),
-    (parse_wstr_user,  "w_user!",  parse_wstr_key,  parse_wstr_key_user,  "w_key_user!",  parse_wstr  -> ParsedWide),
-    (parse_cwstr_user, "cw_user!", parse_cwstr_key, parse_cwstr_key_user, "cw_key_user!", parse_cwstr -> ParsedCWide),
+    (parse_str_user,      "s_user!",        parse_str_key,      parse_str_key_user,      "s_key_user!",        parse_str      -> ParsedSeq<u8>),
+    (parse_cstr_user,     "cs_user!",       parse_cstr_key,     parse_cstr_key_user,     "cs_key_user!",       parse_cstr     -> ParsedSeq<u8>),
+    (parse_bytes_user,    "b_user!",        parse_bytes_key,    parse_bytes_key_user,    "b_key_user!",        parse_bytes    -> ParsedSeq<u8>),
+    (parse_words_user,     "w_user!",        parse_words_key,     parse_words_key_user,     "w_key_user!",        parse_words    -> ParsedSeq<u16>),
+    (parse_cwords_user,    "cw_user!",       parse_cwords_key,    parse_cwords_key_user,    "cw_key_user!",       parse_cwords   -> ParsedSeq<u16>),
+    (parse_dwords_user,   "d_user!",        parse_dwords_key,   parse_dwords_key_user,   "d_key_user!",        parse_dwords   -> ParsedSeq<u32>),
+    (parse_qwords_user,   "q_user!",        parse_qwords_key,   parse_qwords_key_user,   "q_key_user!",        parse_qwords   -> ParsedSeq<u64>),
+    (parse_file_user,     "f_user!",        parse_file_key,     parse_file_key_user,     "f_key_user!",        parse_file     -> ParsedSeq<u8>),
+    (parse_int_user,      "i_user!",        parse_int_key,      parse_int_key_user,      "i_key_user!",        parse_int      -> ParsedInt),
+    (parse_float_user,    "fl_user!",       parse_float_key,    parse_float_key_user,    "fl_key_user!",       parse_float    -> ParsedFloat),
+    (parse_dqwords_user,  "dq_user!",       parse_dqwords_key,  parse_dqwords_key_user,  "dq_key_user!",       parse_dqwords  -> ParsedDQWords),
 }

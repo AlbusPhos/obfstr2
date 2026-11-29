@@ -9,7 +9,7 @@
 use super::b_full_keyed;
 use crate::core::{TIER_BALANCED, TIER_HIGH, TIER_LOW, TierParams};
 use crate::parse::{KeyPair, ParsedWide};
-use crate::utils::{wide_to_le, wrap_primitive};
+use crate::utils::wrap_primitive;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
@@ -18,10 +18,9 @@ fn w_impl(
     tier: TierParams,
     keys: Option<KeyPair>,
 ) -> Result<TokenStream2, String> {
-    let ParsedWide { units } = parsed;
-    let n = units.len();
+    let n = parsed.len();
     // 外层容器族跟随 b_full 的单次判定，与内层主容器族保持一致。
-    let obf = b_full_keyed(wide_to_le(&units), tier, keys)?;
+    let obf = b_full_keyed(parsed.to_le_bytes(), tier, keys)?;
     let main_type_path = if obf.main_is_heap {
         quote!(::obfstr2::types::buffer::HeapU16)
     } else {

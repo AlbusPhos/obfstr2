@@ -4,13 +4,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! 定宽数组档位入口：`d1` / `d2` / `d3`（`u32` 数组）与 `q1` / `q2` / `q3`
-//! （`u64` 数组），以及对应的 `*_user` / `*_key` / `*_key_user` 变体。
+//! 定宽数组档位入口：`d1` / `d2` / `d3`（`u32` 数组）、`q1` / `q2` / `q3`
+//! （`u64` 数组）与 `dq1` / `dq2` / `dq3`（`u128` 数组），以及对应的
+//! `*_user` / `*_key` / `*_key_user` 变体。
 
 use super::b_full_keyed;
 use crate::core::{ObfuscatedBytes, TIER_BALANCED, TIER_HIGH, TIER_LOW, TierParams};
-use crate::parse::{KeyPair, ParsedDWords, ParsedQWords};
-use crate::utils::{u32_to_le, u64_to_le, wrap_primitive};
+use crate::parse::{KeyPair, ParsedDQWords, ParsedDWords, ParsedQWords};
+use crate::utils::{wrap_primitive, wrap_primitive_ty};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
@@ -33,9 +34,8 @@ fn d_impl(
     tier: TierParams,
     keys: Option<KeyPair>,
 ) -> Result<TokenStream2, String> {
-    let ParsedDWords { words } = parsed;
-    let n = words.len();
-    let obf = b_full_keyed(u32_to_le(&words), tier, keys)?;
+    let n = parsed.len();
+    let obf = b_full_keyed(parsed.to_le_bytes(), tier, keys)?;
     Ok(wrap_words(
         obf,
         n,
@@ -49,15 +49,30 @@ fn q_impl(
     tier: TierParams,
     keys: Option<KeyPair>,
 ) -> Result<TokenStream2, String> {
-    let ParsedQWords { words } = parsed;
-    let n = words.len();
-    let obf = b_full_keyed(u64_to_le(&words), tier, keys)?;
+    let n = parsed.len();
+    let obf = b_full_keyed(parsed.to_le_bytes(), tier, keys)?;
     Ok(wrap_words(
         obf,
         n,
         quote!(::obfstr2::types::buffer::StackU64),
         quote!(::obfstr2::types::buffer::HeapU64),
     ))
+}
+
+fn dq_impl(
+    parsed: ParsedDQWords,
+    tier: TierParams,
+    keys: Option<KeyPair>,
+) -> Result<TokenStream2, String> {
+    let n = parsed.len();
+    let obf = b_full_keyed(parsed.to_le_bytes(), tier, keys)?;
+    // lib-unknown-types 未提供 StackU128 / HeapU128 别名，直接使用泛型容器。
+    let main_type_path = if obf.main_is_heap {
+        quote!(::obfstr2::types::buffer::HeapBuffer::<u128, #n>)
+    } else {
+        quote!(::obfstr2::types::buffer::StackBuffer::<u128, #n>)
+    };
+    Ok(wrap_primitive_ty(obf.tokens, main_type_path))
 }
 
 pub(crate) fn d1(parsed: ParsedDWords) -> Result<TokenStream2, String> {
@@ -120,4 +135,35 @@ pub(crate) fn q_key_user(
     tier: TierParams,
 ) -> Result<TokenStream2, String> {
     q_impl(parsed, tier, Some(keys))
+}
+
+pub(crate) fn dq1(parsed: ParsedDQWords) -> Result<TokenStream2, String> {
+    dq_impl(parsed, TIER_LOW, None)
+}
+
+pub(crate) fn dq2(parsed: ParsedDQWords) -> Result<TokenStream2, String> {
+    dq_impl(parsed, TIER_BALANCED, None)
+}
+
+pub(crate) fn dq3(parsed: ParsedDQWords) -> Result<TokenStream2, String> {
+    dq_impl(parsed, TIER_HIGH, None)
+}
+
+/// 自定义档：以调用方给定的 `TierParams` 混淆 `u128` 数组载荷。
+pub(crate) fn dq_user(parsed: ParsedDQWords, tier: TierParams) -> Result<TokenStream2, String> {
+    dq_impl(parsed, tier, None)
+}
+
+/// 动态密钥档（均衡档基底）：编译期 `build_key` 加密，运行期 `run_key` 解密。
+pub(crate) fn dq_key(parsed: ParsedDQWords, keys: KeyPair) -> Result<TokenStream2, String> {
+    dq_impl(parsed, TIER_BALANCED, Some(keys))
+}
+
+/// 动态密钥 + 自定义档：以调用方给定的 `TierParams` 混淆 `u128` 数组载荷。
+pub(crate) fn dq_key_user(
+    parsed: ParsedDQWords,
+    keys: KeyPair,
+    tier: TierParams,
+) -> Result<TokenStream2, String> {
+    dq_impl(parsed, tier, Some(keys))
 }

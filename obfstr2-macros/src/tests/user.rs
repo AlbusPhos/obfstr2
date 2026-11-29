@@ -28,7 +28,7 @@ fn err_of<T>(r: syn::Result<T>) -> String {
 #[test]
 fn empty_braces_equal_tier_balanced() {
     let (s, tier) = parse_str_user(quote!({}, "hello")).expect("empty override");
-    assert_eq!(s, "hello");
+    assert_eq!(s.units, b"hello");
     assert_eq!(tier.max_latency, TIER_BALANCED.max_latency);
     assert_eq!(tier.min_security, TIER_BALANCED.min_security);
     assert_eq!(tier.prefer_stack, TIER_BALANCED.prefer_stack);
@@ -60,7 +60,7 @@ fn override_all_field_types_and_trailing_comma() {
     ))
     .expect("full override with trailing commas");
 
-    assert_eq!(bytes, vec![0x41, 0x42, 0x43]);
+    assert_eq!(bytes.units, vec![0x41, 0x42, 0x43]);
     assert!(tier.prefer_stack);
     assert_eq!(tier.force_heap, Some(false));
     assert_eq!(tier.max_latency, 50);
@@ -261,10 +261,10 @@ fn user_tier_builder_smoke() {
     // 解析 + 构建端到端：合法自定义档展开非空且保持多态性
     let (_, tier_a) = parse_bytes_user(quote!({ prefer_stack: true }, b"poly")).expect("parse");
     let (_, tier_b) = parse_bytes_user(quote!({ prefer_stack: false }, b"poly")).expect("parse");
-    let a = b_user(b"poly".to_vec(), tier_a)
+    let a = b_user(b"poly".to_vec().into(), tier_a)
         .expect("b_user")
         .to_string();
-    let b = b_user(b"poly".to_vec(), tier_b)
+    let b = b_user(b"poly".to_vec().into(), tier_b)
         .expect("b_user")
         .to_string();
     assert!(!a.is_empty() && !b.is_empty());

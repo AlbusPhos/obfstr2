@@ -9,7 +9,7 @@
 use super::b_full_keyed;
 use crate::core::{TIER_BALANCED, TIER_HIGH, TIER_LOW, TierParams};
 use crate::parse::{KeyPair, ParsedCWide};
-use crate::utils::{wide_to_le, wrap_primitive};
+use crate::utils::wrap_primitive;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
@@ -18,9 +18,8 @@ fn cw_impl(
     tier: TierParams,
     keys: Option<KeyPair>,
 ) -> Result<TokenStream2, String> {
-    let ParsedCWide { units } = parsed;
-    let n = units.len();
-    let obf = b_full_keyed(wide_to_le(&units), tier, keys)?;
+    let n = parsed.len();
+    let obf = b_full_keyed(parsed.to_le_bytes(), tier, keys)?;
     let main_type_path = if obf.main_is_heap {
         quote!(::obfstr2::types::buffer::HeapU16)
     } else {

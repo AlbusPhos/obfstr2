@@ -8,25 +8,18 @@
 
 use super::b_full_keyed;
 use crate::core::{TIER_BALANCED, TIER_HIGH, TIER_LOW, TierParams};
-use crate::parse::KeyPair;
+use crate::parse::{KeyPair, ParsedSeq};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
-/// 载荷追加结尾 `\0`（调用方已保证载荷无内部 NUL，追加后恰为合法 C 串字节）。
-fn with_nul(mut payload: Vec<u8>) -> Vec<u8> {
-    payload.push(0);
-    payload
-}
-
 fn cs_impl(
-    payload: Vec<u8>,
+    payload: ParsedSeq<u8>,
     tier: TierParams,
     keys: Option<KeyPair>,
 ) -> Result<TokenStream2, String> {
-    // 容量 N 含结尾 `\0`；主容器族跟随 b_full 的单次判定（alloc 下按档位 prefer_stack 掷币）。
-    let size = payload.len() + 1;
-    // 主容器族必须与 b_full 内部选择一致，才能用 from_inner_with_nul 零拷贝消费：
-    let obf = b_full_keyed(with_nul(payload), tier, keys)?;
+    // 解析层已执行内部 NUL 校验并追加唯一结尾 `\0`，这里直接按含 NUL 的载荷处理。
+    let size = payload.len();
+    let obf = b_full_keyed(payload.into_vec(), tier, keys)?;
     let ts = obf.tokens;
     let main_type_path = if obf.main_is_heap {
         quote!(::obfstr2::types::cstr::HeapCStr)
@@ -42,31 +35,31 @@ fn cs_impl(
     })
 }
 
-pub fn cs1(payload: Vec<u8>) -> Result<TokenStream2, String> {
+pub fn cs1(payload: ParsedSeq<u8>) -> Result<TokenStream2, String> {
     cs_impl(payload, TIER_LOW, None)
 }
 
-pub fn cs2(payload: Vec<u8>) -> Result<TokenStream2, String> {
+pub fn cs2(payload: ParsedSeq<u8>) -> Result<TokenStream2, String> {
     cs_impl(payload, TIER_BALANCED, None)
 }
 
-pub fn cs3(payload: Vec<u8>) -> Result<TokenStream2, String> {
+pub fn cs3(payload: ParsedSeq<u8>) -> Result<TokenStream2, String> {
     cs_impl(payload, TIER_HIGH, None)
 }
 
 /// 自定义档：以调用方给定的 `TierParams` 混淆 C 字符串载荷。
-pub fn cs_user(payload: Vec<u8>, tier: TierParams) -> Result<TokenStream2, String> {
+pub fn cs_user(payload: ParsedSeq<u8>, tier: TierParams) -> Result<TokenStream2, String> {
     cs_impl(payload, tier, None)
 }
 
 /// 动态密钥档（均衡档基底）：编译期 `build_key` 加密，运行期 `run_key` 解密。
-pub fn cs_key(payload: Vec<u8>, keys: KeyPair) -> Result<TokenStream2, String> {
+pub fn cs_key(payload: ParsedSeq<u8>, keys: KeyPair) -> Result<TokenStream2, String> {
     cs_impl(payload, TIER_BALANCED, Some(keys))
 }
 
 /// 动态密钥 + 自定义档：以调用方给定的 `TierParams` 混淆 C 字符串载荷。
 pub fn cs_key_user(
-    payload: Vec<u8>,
+    payload: ParsedSeq<u8>,
     keys: KeyPair,
     tier: TierParams,
 ) -> Result<TokenStream2, String> {

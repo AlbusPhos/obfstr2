@@ -9,9 +9,8 @@
 #![allow(clippy::expect_used)]
 
 use crate::core::{TIER_BALANCED, TierParams};
-use crate::parse::{ParsedWide, parse_wstr};
+use crate::parse::{ParsedWide, parse_words};
 use crate::types::{w_user, w1, w2, w3};
-use crate::utils::wide_to_le;
 use proc_macro2::TokenStream as TokenStream2;
 
 fn token(s: &str) -> TokenStream2 {
@@ -22,14 +21,14 @@ fn token(s: &str) -> TokenStream2 {
 }
 
 fn parse(s: &str) -> ParsedWide {
-    match parse_wstr(token(s)) {
+    match parse_words(token(s)) {
         Ok(p) => p,
         Err(e) => panic!("解析 {s:?} 失败: {e}"),
     }
 }
 
 fn parse_err(s: &str) -> String {
-    match parse_wstr(token(s)) {
+    match parse_words(token(s)) {
         Ok(_) => panic!("{s:?} 应当解析失败"),
         Err(e) => e.to_string(),
     }
@@ -40,7 +39,7 @@ fn utf16_encoding_has_no_terminator() {
     // ASCII: "hi" -> [h, i]（无结尾 0）
     let p = parse(r#""hi""#);
     assert_eq!(p.units, vec![0x0068, 0x0069]);
-    assert_eq!(wide_to_le(&p.units), vec![0x68, 0x00, 0x69, 0x00]);
+    assert_eq!(p.to_le_bytes(), vec![0x68, 0x00, 0x69, 0x00]);
 
     // BMP 中文: "你好" -> 2 个码元
     let p = parse(r#""你好""#);
@@ -67,13 +66,20 @@ fn empty_string_has_zero_units() {
 }
 
 #[test]
+fn sequence_forms_accepted() {
+    assert_eq!(parse(r#"concat!("a", "b")"#).units, vec![0x61, 0x62]);
+    // `c"..."` 自带结尾 NUL，宽字符串不做二次终止处理。
+    assert_eq!(parse(r#"c"hi""#).units, vec![0x68, 0x69, 0]);
+    assert_eq!(parse(r#"b"hi""#).units, vec![0x68, 0x69]);
+    assert_eq!(parse("[0x48u16, 'i']").units, vec![0x48, 0x69]);
+    assert_eq!(parse("[0x41u16; 3]").units, vec![0x41, 0x41, 0x41]);
+}
+
+#[test]
 fn non_literal_rejected() {
-    for input in ["concat!(\"a\", \"b\")", "42", r#"b"hi""#] {
+    for input in ["42", "some_expr"] {
         let e = parse_err(input);
-        assert!(
-            e.contains("wN!") && e.contains("只接受字符串字面量"),
-            "实际: {e}"
-        );
+        assert!(e.contains("wN!") && e.contains("只接受"), "实际: {e}");
     }
 }
 

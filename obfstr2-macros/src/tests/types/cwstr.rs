@@ -9,9 +9,8 @@
 #![allow(clippy::expect_used)]
 
 use crate::core::{TIER_BALANCED, TierParams};
-use crate::parse::{ParsedCWide, parse_cwstr};
+use crate::parse::{ParsedCWide, parse_cwords};
 use crate::types::{cw_user, cw1, cw2, cw3};
-use crate::utils::wide_to_le;
 use proc_macro2::TokenStream as TokenStream2;
 
 fn token(s: &str) -> TokenStream2 {
@@ -22,14 +21,14 @@ fn token(s: &str) -> TokenStream2 {
 }
 
 fn parse(s: &str) -> ParsedCWide {
-    match parse_cwstr(token(s)) {
+    match parse_cwords(token(s)) {
         Ok(p) => p,
         Err(e) => panic!("解析 {s:?} 失败: {e}"),
     }
 }
 
 fn parse_err(s: &str) -> String {
-    match parse_cwstr(token(s)) {
+    match parse_cwords(token(s)) {
         Ok(_) => panic!("{s:?} 应当解析失败"),
         Err(e) => e.to_string(),
     }
@@ -40,10 +39,7 @@ fn utf16_encoding_and_terminator() {
     // ASCII: "hi" -> [h, i, 0]
     let p = parse(r#""hi""#);
     assert_eq!(p.units, vec![0x0068, 0x0069, 0x0000]);
-    assert_eq!(
-        wide_to_le(&p.units),
-        vec![0x68, 0x00, 0x69, 0x00, 0x00, 0x00]
-    );
+    assert_eq!(p.to_le_bytes(), vec![0x68, 0x00, 0x69, 0x00, 0x00, 0x00]);
 
     // BMP 中文: "你好" -> 2 个码元 + 结尾 NUL
     let p = parse(r#""你好""#);
@@ -69,15 +65,24 @@ fn interior_nul_rejected_with_unit_position() {
         e.contains("内部 NUL") && e.contains("码元下标 1"),
         "实际: {e}"
     );
-    let e = parse_err(r#""\0""#);
+    let e = parse_err(r#""\0a""#);
     assert!(e.contains("码元下标 0"), "实际: {e}");
 }
 
 #[test]
+fn sequence_forms_accepted() {
+    assert_eq!(parse(r#"concat!("a", "b")"#).units, vec![0x61, 0x62, 0]);
+    assert_eq!(parse(r#"c"hi""#).units, vec![0x68, 0x69, 0]);
+    assert_eq!(parse("[0x48u16, 'i']").units, vec![0x48, 0x69, 0]);
+    assert_eq!(parse("[0x41u16; 3]").units, vec![0x41, 0x41, 0x41, 0]);
+    assert_eq!(parse(r#"b"hi""#).units, vec![0x68, 0x69, 0]);
+}
+
+#[test]
 fn non_literal_rejected() {
-    for input in ["concat!(\"a\", \"b\")", "42", r#"b"hi""#] {
+    for input in ["42", "some_expr"] {
         let e = parse_err(input);
-        assert!(e.contains("只接受字符串字面量"), "实际: {e}");
+        assert!(e.contains("只接受"), "实际: {e}");
     }
 }
 

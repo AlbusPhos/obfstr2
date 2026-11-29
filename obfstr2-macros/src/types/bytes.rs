@@ -7,7 +7,7 @@
 use crate::core::{
     ObfuscatedBytes, TIER_BALANCED, TIER_HIGH, TIER_LOW, TierParams, build_obfuscated_bytes,
 };
-use crate::parse::KeyPair;
+use crate::parse::{KeyPair, ParsedSeq};
 use proc_macro2::TokenStream as TokenStream2;
 
 /// 任意档位的混淆内核：供档位变体（`b1` ~ `b3`）与自定义档位（`b_user`）复用。
@@ -26,29 +26,33 @@ pub(crate) fn b_full_keyed(
     build_obfuscated_bytes(input, tier, key_pair)
 }
 
-pub fn b1(input: Vec<u8>) -> Result<TokenStream2, String> {
-    Ok(b_full(input, TIER_LOW)?.tokens)
+pub fn b1(input: ParsedSeq<u8>) -> Result<TokenStream2, String> {
+    Ok(b_full(input.into_vec(), TIER_LOW)?.tokens)
 }
 
-pub fn b2(input: Vec<u8>) -> Result<TokenStream2, String> {
-    Ok(b_full(input, TIER_BALANCED)?.tokens)
+pub fn b2(input: ParsedSeq<u8>) -> Result<TokenStream2, String> {
+    Ok(b_full(input.into_vec(), TIER_BALANCED)?.tokens)
 }
 
-pub fn b3(input: Vec<u8>) -> Result<TokenStream2, String> {
-    Ok(b_full(input, TIER_HIGH)?.tokens)
+pub fn b3(input: ParsedSeq<u8>) -> Result<TokenStream2, String> {
+    Ok(b_full(input.into_vec(), TIER_HIGH)?.tokens)
 }
 
 /// 自定义档：以调用方给定的 `TierParams` 混淆字节载荷。
-pub fn b_user(input: Vec<u8>, tier: TierParams) -> Result<TokenStream2, String> {
-    Ok(b_full(input, tier)?.tokens)
+pub fn b_user(input: ParsedSeq<u8>, tier: TierParams) -> Result<TokenStream2, String> {
+    Ok(b_full(input.into_vec(), tier)?.tokens)
 }
 
 /// 动态密钥档（均衡档基底）：编译期 `build_key` 加密，运行期 `run_key` 解密。
-pub fn b_key(input: Vec<u8>, keys: KeyPair) -> Result<TokenStream2, String> {
-    Ok(b_full_keyed(input, TIER_BALANCED, Some(keys))?.tokens)
+pub fn b_key(input: ParsedSeq<u8>, keys: KeyPair) -> Result<TokenStream2, String> {
+    Ok(b_full_keyed(input.into_vec(), TIER_BALANCED, Some(keys))?.tokens)
 }
 
 /// 动态密钥 + 自定义档：以调用方给定的 `TierParams` 混淆字节载荷。
-pub fn b_key_user(input: Vec<u8>, keys: KeyPair, tier: TierParams) -> Result<TokenStream2, String> {
-    Ok(b_full_keyed(input, tier, Some(keys))?.tokens)
+pub fn b_key_user(
+    input: ParsedSeq<u8>,
+    keys: KeyPair,
+    tier: TierParams,
+) -> Result<TokenStream2, String> {
+    Ok(b_full_keyed(input.into_vec(), tier, Some(keys))?.tokens)
 }

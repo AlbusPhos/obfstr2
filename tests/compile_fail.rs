@@ -18,17 +18,17 @@ fn obfstr2_dep() -> String {
 const COMPILE_FAIL_CASES: &[(&str, &str, &str)] = &[
     (
         "b2-range",
-        "0..=255",
+        "超出 u8 范围",
         r#"fn main() { let _b = obfstr2::b2!([0x61, 300]); }"#,
     ),
     (
         "d2-non-array",
-        "只接受 u32 整数字面量数组",
+        "不支持表达式",
         r#"fn main() { let x = [1u32, 2]; let _d = obfstr2::d2!(x); }"#,
     ),
     (
         "d2-neg",
-        "数组元素只接受整数字面量",
+        "负数不能用于无符号整数类型",
         r#"fn main() { let _d = obfstr2::d2!([-1]); }"#,
     ),
     (
@@ -38,18 +38,38 @@ const COMPILE_FAIL_CASES: &[(&str, &str, &str)] = &[
     ),
     (
         "d2-float",
-        "数组元素只接受整数字面量",
+        "只接受 u32 整数字面量",
         r#"fn main() { let _d = obfstr2::d2!([1.0f32]); }"#,
     ),
     (
         "q2-neg",
-        "数组元素只接受整数字面量",
+        "负数不能用于无符号整数类型",
         r#"fn main() { let _q = obfstr2::q2!([-1]); }"#,
     ),
     (
         "q2-range",
         "超出 u64 范围",
         r#"fn main() { let _q = obfstr2::q2!([18446744073709551616u128]); }"#,
+    ),
+    (
+        "dq2-non-array",
+        "不支持表达式",
+        r#"fn main() { let x = [1u128, 2]; let _d = obfstr2::dq2!(x); }"#,
+    ),
+    (
+        "dq2-neg",
+        "负数不能用于无符号整数类型",
+        r#"fn main() { let _d = obfstr2::dq2!([-1]); }"#,
+    ),
+    (
+        "dq2-range",
+        "超出 u128 范围",
+        r#"fn main() { let _d = obfstr2::dq2!([340282366920938463463374607431768211456u128]); }"#,
+    ),
+    (
+        "dq2-float",
+        "只接受 u128 整数字面量",
+        r#"fn main() { let _d = obfstr2::dq2!([1.0f32]); }"#,
     ),
     (
         "s-user-unknown",
@@ -83,7 +103,7 @@ const COMPILE_FAIL_CASES: &[(&str, &str, &str)] = &[
     ),
     (
         "s-user-expr",
-        "expected string literal",
+        "只接受",
         r#"fn main() { let x = String::from("hi"); let _s = obfstr2::s_user!({}, x); }"#,
     ),
     (
@@ -92,9 +112,9 @@ const COMPILE_FAIL_CASES: &[(&str, &str, &str)] = &[
         r#"fn main() { let x = 1u8; let _b = obfstr2::b2!([x]); }"#,
     ),
     (
-        "b2-str",
-        "只接受字节串字面量",
-        r#"fn main() { let _b = obfstr2::b2!("hi"); }"#,
+        "b2-expr",
+        "只接受",
+        r#"fn main() { let x = b"hi"; let _b = obfstr2::b2!(x); }"#,
     ),
     (
         "f2-missing",
@@ -142,13 +162,8 @@ const COMPILE_FAIL_CASES: &[(&str, &str, &str)] = &[
         r#"fn main() { let _s = obfstr2::cs2!("a\0b"); }"#,
     ),
     (
-        "cs2-bytenul",
-        "内部 NUL",
-        r#"fn main() { let _s = obfstr2::cs2!(b"hi\0"); }"#,
-    ),
-    (
         "cs2-lit",
-        "只接受字符串",
+        "只接受",
         r#"fn main() { let e = "x"; let _s = obfstr2::cs2!(e); }"#,
     ),
     (
@@ -157,24 +172,14 @@ const COMPILE_FAIL_CASES: &[(&str, &str, &str)] = &[
         r#"fn main() { let _s = obfstr2::cw2!("a\0b"); }"#,
     ),
     (
-        "cw2-lit",
-        "只接受字符串字面量",
-        r#"fn main() { let _s = obfstr2::cw2!(concat!("a", "b")); }"#,
+        "cw2-expr",
+        "只接受",
+        r#"fn main() { let e = "hi"; let _s = obfstr2::cw2!(e); }"#,
     ),
     (
-        "cw2-bytes",
-        "只接受字符串字面量",
-        r#"fn main() { let _s = obfstr2::cw2!(b"hi"); }"#,
-    ),
-    (
-        "w2-lit",
-        "只接受字符串字面量",
-        r#"fn main() { let _s = obfstr2::w2!(concat!("a", "b")); }"#,
-    ),
-    (
-        "w2-bytes",
-        "只接受字符串字面量",
-        r#"fn main() { let _s = obfstr2::w2!(b"hi"); }"#,
+        "w2-expr",
+        "只接受",
+        r#"fn main() { let e = "hi"; let _s = obfstr2::w2!(e); }"#,
     ),
     (
         "s_fmt-lit",
@@ -237,7 +242,7 @@ const COMPILE_FAIL_CASES: &[(&str, &str, &str)] = &[
     ),
     (
         "s-key-invalid",
-        "`build_key` 只接受",
+        "build_key 只接受",
         r#"fn main() { let k: &[u8] = b"k"; let _s = obfstr2::s_key!({ build_key: 42, run_key: k }, "hi"); }"#,
     ),
     (

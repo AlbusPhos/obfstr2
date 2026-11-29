@@ -121,12 +121,99 @@ fn bytes_roundtrip() {
                 b"\0",
                 [0, 255],
                 [0x61, 98, 0, 255],
-                // [8;512], // 未来需要支持
+                [8; 512],
                 b"smoke-dc0fcfcc6310b906",
                 b"{}{{}}`'8)**Y*Y*^$@&#($0\"k\0\xff\x39\xa1\x03",
             ]
         );
     }
+}
+
+#[test]
+fn extended_sequence_inputs_roundtrip() {
+    // s 家族（"..." / c"..." / b"..." / [...] / [val; N] / concat!）
+    assert_eq!(&*s2!("hello"), "hello");
+    assert_eq!(&*s2!(b"hello"), "hello");
+    assert_eq!(&*s2!(c"hi"), "hi\0");
+    assert_eq!(&*s2!([0x68, b'i']), "hi");
+    assert_eq!(&*s2!([b'a'; 3]), "aaa");
+    assert_eq!(&*s2!(concat!("he", b"ll", [b'o'])), "hello");
+
+    // b 家族（"..." / c"..." / b"..." / [...] / [val; N] / concat!）
+    assert_eq!(&*b2!("abc"), b"abc");
+    assert_eq!(&*b2!(c"abc"), b"abc\0");
+    assert_eq!(&*b2!(b"abc"), b"abc");
+    assert_eq!(&*b2!([0x61, b'b', 0x63]), b"abc");
+    assert_eq!(&*b2!([0x61; 3]), b"aaa");
+    assert_eq!(&*b2!(concat!("a", b"b", [b'c'], [0x00; 2])), b"abc\0\0");
+
+    // cs 家族（"..." / c"..." / b"..." / [...] / [val; N] / concat!，含结尾 \0 幂等去重）
+    assert_eq!(&*cs2!("ab"), c"ab");
+    assert_eq!(&*cs2!("ab\0"), c"ab");
+    assert_eq!(&*cs2!(c"ab"), c"ab");
+    assert_eq!(&*cs2!(c""), c"");
+    assert_eq!(&*cs2!(b"ab"), c"ab");
+    assert_eq!(&*cs2!(b"ab\0"), c"ab");
+    assert_eq!(&*cs2!([0x61, b'b']), c"ab");
+    assert_eq!(&*cs2!([0x61, b'b', 0]), c"ab");
+    assert_eq!(&*cs2!([0x61; 3]), c"aaa");
+    assert_eq!(&*cs2!([0; 1]), c"");
+    assert_eq!(&*cs2!(concat!("a", b"b", [b'c'])), c"abc");
+    assert_eq!(&*cs2!(concat!("a", b"b", c"c")), c"abc");
+
+    // w / cw 家族（"..." / c"..." / [...] / [val; N] / concat!）
+    assert_eq!(&*w2!("hi"), &[0x68u16, 0x69][..]);
+    assert_eq!(&*w2!(c"hi"), &[0x68u16, 0x69, 0][..]);
+    assert_eq!(&*w2!([0x68u16, 'i']), &[0x68u16, 0x69][..]);
+    assert_eq!(&*w2!([0x41u16; 3]), &[0x41u16, 0x41, 0x41][..]);
+    assert_eq!(&*w2!(['A'; 3]), &[0x41u16, 0x41, 0x41][..]);
+    assert_eq!(
+        &*w2!(concat!("a", ['b'], [0x63u16; 2], c"d")),
+        &[0x61u16, 0x62, 0x63, 0x63, 0x64, 0][..]
+    );
+
+    assert_eq!(&*cw2!("hi"), &[0x68u16, 0x69, 0][..]);
+    assert_eq!(&*cw2!("hi\0"), &[0x68u16, 0x69, 0][..]);
+    assert_eq!(&*cw2!(c"hi"), &[0x68u16, 0x69, 0][..]);
+    assert_eq!(&*cw2!(c""), &[0u16][..]);
+    assert_eq!(&*cw2!([0x68u16, 'i']), &[0x68u16, 0x69, 0][..]);
+    assert_eq!(&*cw2!([0x68u16, 'i', 0]), &[0x68u16, 0x69, 0][..]);
+    assert_eq!(&*cw2!([0x41u16; 3]), &[0x41u16, 0x41, 0x41, 0][..]);
+    assert_eq!(&*cw2!([0u16; 1]), &[0u16][..]);
+    assert_eq!(&*cw2!(concat!("h", ['i'])), &[0x68u16, 0x69, 0][..]);
+    assert_eq!(&*cw2!(concat!("h", c"i")), &[0x68u16, 0x69, 0][..]);
+
+    // d / q / dq 家族（[...] / [val; N] / concat!）
+    assert_eq!(&*d2!("hi"), &[0x68u32, 0x69][..]);
+    assert_eq!(&*d2!(c"hi"), &[0x68u32, 0x69, 0][..]);
+    assert_eq!(&*d2!(b"hi"), &[0x68u32, 0x69][..]);
+    assert_eq!(&*d2!([0x41u32, 'B', '🦀']), &[0x41u32, 0x42, 0x1F980][..]);
+    assert_eq!(&*d2!([0x41u32; 3]), &[0x41u32, 0x41, 0x41][..]);
+    assert_eq!(&*d2!(['A'; 3]), &[0x41u32, 0x41, 0x41][..]);
+    assert_eq!(
+        &*d2!(concat!(['A'], [0x42u32; 2])),
+        &[0x41u32, 0x42, 0x42][..]
+    );
+
+    assert_eq!(&*q2!("hi"), &[0x68u64, 0x69][..]);
+    assert_eq!(&*q2!(c"hi"), &[0x68u64, 0x69, 0][..]);
+    assert_eq!(&*q2!(b"hi"), &[0x68u64, 0x69][..]);
+    assert_eq!(&*q2!([0x41u64, 0x42]), &[0x41u64, 0x42][..]);
+    assert_eq!(&*q2!([0x41u64; 3]), &[0x41u64, 0x41, 0x41][..]);
+    assert_eq!(
+        &*q2!(concat!([0x41u64], [0x42u64; 2])),
+        &[0x41u64, 0x42, 0x42][..]
+    );
+
+    assert_eq!(&*dq2!("hi"), &[0x68u128, 0x69][..]);
+    assert_eq!(&*dq2!(c"hi"), &[0x68u128, 0x69, 0][..]);
+    assert_eq!(&*dq2!(b"hi"), &[0x68u128, 0x69][..]);
+    assert_eq!(&*dq2!([0x41u128, 0x42]), &[0x41u128, 0x42][..]);
+    assert_eq!(&*dq2!([0x41u128; 3]), &[0x41u128, 0x41, 0x41][..]);
+    assert_eq!(
+        &*dq2!(concat!([0x41u128], [0x42u128; 2])),
+        &[0x41u128, 0x42, 0x42][..]
+    );
 }
 
 #[test]
@@ -172,6 +259,31 @@ fn u64_array_all_tiers_roundtrip() {
 }
 
 #[test]
+fn u128_array_all_tiers_roundtrip() {
+    macro_rules! check {
+        ([$($v:expr),* $(,)?]) => {{
+            let expected: &[u128] = &[$($v),*];
+            let (a, b, c) = (dq1!([$($v),*]), dq2!([$($v),*]), dq3!([$($v),*]));
+            assert_eq!(&*a, expected, "dq1 roundtrip failed");
+            assert_eq!(&*b, expected, "dq2 roundtrip failed");
+            assert_eq!(&*c, expected, "dq3 roundtrip failed");
+            assert_eq!(&*a, &*b);
+            assert_eq!(&*b, &*c);
+            assert_eq!(a.len(), expected.len());
+        }};
+    }
+
+    check!([]);
+    check!([0u128]);
+    check!([1u128, 2, 3]);
+    check!([
+        0,
+        0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEFu128,
+        0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFFu128
+    ]);
+}
+
+#[test]
 fn word_array_user_and_key_roundtrip() {
     assert_eq!(&*d_user!({}, [1u32, 2, 3]), &[1u32, 2, 3][..]);
     assert_eq!(
@@ -182,6 +294,14 @@ fn word_array_user_and_key_roundtrip() {
     assert_eq!(
         &*q_user!({ prefer_stack: true }, [0, 0x0123_4567_89AB_CDEF]),
         &[0u64, 0x0123_4567_89AB_CDEF][..]
+    );
+    assert_eq!(&*dq_user!({}, [1u128, 2, 3]), &[1u128, 2, 3][..]);
+    assert_eq!(
+        &*dq_user!(
+            { prefer_stack: true },
+            [0, 0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEF]
+        ),
+        &[0u128, 0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEF][..]
     );
 
     assert_eq!(
@@ -199,6 +319,13 @@ fn word_array_user_and_key_roundtrip() {
         &[1u64, 2, 3][..]
     );
     assert_eq!(
+        &*dq_key!(
+            { build_key: env!("OBFSTR2_TEST_KEY", "运行 *_key! 测试前请设置环境变量 OBFSTR2_TEST_KEY"), run_key: run_key() },
+            [1u128, 2, 3]
+        ),
+        &[1u128, 2, 3][..]
+    );
+    assert_eq!(
         &*d_key_user!(
             { build_key: env!("OBFSTR2_TEST_KEY", "运行 *_key! 测试前请设置环境变量 OBFSTR2_TEST_KEY"), run_key: run_key() },
             { max_latency: 50 },
@@ -213,6 +340,14 @@ fn word_array_user_and_key_roundtrip() {
             [4u64, 5, 6]
         ),
         &[4u64, 5, 6][..]
+    );
+    assert_eq!(
+        &*dq_key_user!(
+            { build_key: env!("OBFSTR2_TEST_KEY", "运行 *_key! 测试前请设置环境变量 OBFSTR2_TEST_KEY"), run_key: run_key() },
+            { max_latency: 50 },
+            [4u128, 5, 6]
+        ),
+        &[4u128, 5, 6][..]
     );
 }
 
@@ -494,6 +629,11 @@ fn macro_metavariable_forwarding_works() {
             q1!([$v, 2u64])
         };
     }
+    macro_rules! fwd_dq {
+        ($v:literal) => {
+            dq1!([$v, 2u128])
+        };
+    }
 
     assert_eq!(&*fwd_s!("hello"), "hello");
     assert_eq!(&*fwd_b!(b"hi"), &b"hi"[..]);
@@ -509,6 +649,7 @@ fn macro_metavariable_forwarding_works() {
     assert_eq!(&*fwd_cw!("hi"), &[0x68u16, 0x69, 0][..]);
     assert_eq!(&*fwd_d!(1u32), &[1u32, 2][..]);
     assert_eq!(&*fwd_q!(1u64), &[1u64, 2][..]);
+    assert_eq!(&*fwd_dq!(1u128), &[1u128, 2][..]);
 }
 
 #[test]
@@ -599,26 +740,14 @@ fn user_macro_forwarding_through_user_macro_rules() {
     assert_eq!(&*fwd_cfg_tt!({ max_latency: 40 }, "hello"), "hello");
 }
 
-// ── 动态密钥档：正确 run_key 的端到端 roundtrip ────────────────────────────
-//
-// 运行本组 `*_key!` / `*_key_user!` 测试前必须设置环境变量 `OBFSTR2_TEST_KEY`：
-//
-// ```bash
-// OBFSTR2_TEST_KEY='obfstr2-test-key-0123456789abcdef' cargo test --test smoke
-// ```
-//
-// `build_key` 在编译期通过 `env!` 读取，`run_key` 在运行期通过 `std::env::var`
-// 读取；两者必须一致，否则解密链会输出乱码或触发完整性自擦除（测试失败属预期）。
-const KEY_ENV: &str = "OBFSTR2_TEST_KEY";
-
 /// 运行期读取密钥（`std::env::var` 形态，绕开编译期字面量拒绝）。
 ///
 /// 使用 `OnceLock` 缓存，返回 `&'static [u8]`，避免在宏展开处借用临时 `Vec`。
 fn run_key() -> &'static [u8] {
     static KEY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     KEY.get_or_init(|| {
-        std::env::var(KEY_ENV)
-            .unwrap_or_else(|_| panic!("运行 *_key! 测试前请设置环境变量 `{KEY_ENV}`"))
+        std::env::var("OBFSTR2_TEST_KEY")
+            .unwrap_or_else(|_| panic!("运行 *_key! 测试前请设置环境变量 `OBFSTR2_TEST_KEY`"))
             .into_bytes()
     })
 }
@@ -871,12 +1000,12 @@ fn test_lib_unknown() {
 use core::any::{Any, TypeId, type_name, type_name_of_val};
 #[cfg(feature = "alloc")]
 use obfstr2::types::{
-    buffer::{HeapBytes, HeapU16, HeapU32, HeapU64},
+    buffer::{HeapBuffer, HeapBytes, HeapU16, HeapU32, HeapU64},
     cstr::HeapCStr,
     str::HeapStr,
 };
 use obfstr2::types::{
-    buffer::{StackBytes, StackU16, StackU32, StackU64},
+    buffer::{StackBuffer, StackBytes, StackU16, StackU32, StackU64},
     cstr::StackCStr,
     str::StackStr,
 };
@@ -907,7 +1036,7 @@ fn assert_container<Expected: 'static, Actual: 'static>(
 #[test]
 #[cfg(feature = "alloc")]
 fn test_user_force_heap_matrix() {
-    use obfstr2::{b_user, cs_user, cw_user, d_user, f_user, q_user, s_user, w_user};
+    use obfstr2::{b_user, cs_user, cw_user, d_user, dq_user, f_user, q_user, s_user, w_user};
 
     // ── 1a. *_user! + force_heap: true（短载荷 <= 16B）──
     let s = s_user!({ force_heap: true }, "123");
@@ -925,6 +1054,10 @@ fn test_user_force_heap_matrix() {
     let q = q_user!({ force_heap: true }, [1u64, 2, 3]);
     assert_container::<HeapU64<3>, _>(&q, true, "q_user(force_heap: true)");
     assert_eq!(&*q, &[1u64, 2, 3][..]);
+
+    let dq = dq_user!({ force_heap: true }, [1u128, 2, 3]);
+    assert_container::<HeapBuffer<u128, 3>, _>(&dq, true, "dq_user(force_heap: true)");
+    assert_eq!(&*dq, &[1u128, 2, 3][..]);
 
     let f = f_user!({ force_heap: true }, "assets/fixture.bin");
     assert_container::<HeapBytes<6>, _>(&f, true, "f_user(force_heap: true)");
@@ -975,6 +1108,14 @@ fn test_user_force_heap_matrix() {
     assert_container::<HeapU64<3>, _>(&qk, true, "q_key_user(Some(true))");
     assert_eq!(&*qk, &[1u64, 2, 3][..]);
 
+    let dqk = dq_key_user!(
+        { build_key: env!("OBFSTR2_TEST_KEY", "运行 *_key! 测试前请设置环境变量 OBFSTR2_TEST_KEY"), run_key: run_key() },
+        { force_heap: Some(true) },
+        [1u128, 2, 3]
+    );
+    assert_container::<HeapBuffer<u128, 3>, _>(&dqk, true, "dq_key_user(Some(true))");
+    assert_eq!(&*dqk, &[1u128, 2, 3][..]);
+
     let fk = f_key_user!(
         { build_key: env!("OBFSTR2_TEST_KEY", "运行 *_key! 测试前请设置环境变量 OBFSTR2_TEST_KEY"), run_key: run_key() },
         { force_heap: Some(true) },
@@ -1010,7 +1151,7 @@ fn test_user_force_heap_matrix() {
 
 #[test]
 fn test_user_force_stack_matrix() {
-    use obfstr2::{b_user, cs_user, cw_user, d_user, f_user, q_user, s_user, w_user};
+    use obfstr2::{b_user, cs_user, cw_user, d_user, dq_user, f_user, q_user, s_user, w_user};
 
     const LONG_STR: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const LONG_BYTES: &[u8; 64] =
@@ -1044,6 +1185,15 @@ fn test_user_force_stack_matrix() {
     );
     assert_container::<StackU64<8>, _>(&q, false, "q_user(force_heap: false)");
     assert_eq!(q.len(), 8);
+
+    let dq = dq_user!(
+        { prefer_stack: false, force_heap: false },
+        [
+            1u128, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+        ]
+    );
+    assert_container::<StackBuffer<u128, 16>, _>(&dq, false, "dq_user(force_heap: false)");
+    assert_eq!(dq.len(), 16);
 
     let f = f_user!({ prefer_stack: false, force_heap: false }, "assets/fixture.bin");
     assert_container::<StackBytes<6>, _>(&f, false, "f_user(force_heap: false)");
@@ -1103,6 +1253,16 @@ fn test_user_force_stack_matrix() {
     assert_container::<StackU64<8>, _>(&qk, false, "q_key_user(Some(false))");
     assert_eq!(qk.len(), 8);
 
+    let dqk = dq_key_user!(
+        { build_key: env!("OBFSTR2_TEST_KEY", "运行 *_key! 测试前请设置环境变量 OBFSTR2_TEST_KEY"), run_key: run_key() },
+        { prefer_stack: false, force_heap: Some(false) },
+        [
+            1u128, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+        ]
+    );
+    assert_container::<StackBuffer<u128, 16>, _>(&dqk, false, "dq_key_user(Some(false))");
+    assert_eq!(dqk.len(), 16);
+
     let fk = f_key_user!(
         { build_key: env!("OBFSTR2_TEST_KEY", "运行 *_key! 测试前请设置环境变量 OBFSTR2_TEST_KEY"), run_key: run_key() },
         { prefer_stack: false, force_heap: Some(false) },
@@ -1139,7 +1299,7 @@ fn test_user_force_stack_matrix() {
 #[test]
 #[cfg(feature = "force_heap")]
 fn test_feature_force_heap_matrix() {
-    use obfstr2::{b_user, cs_user, cw_user, d_user, f_user, q_user, s_user, w_user};
+    use obfstr2::{b_user, cs_user, cw_user, d_user, dq_user, f_user, q_user, s_user, w_user};
 
     // s 家族（3B 短串 + 空串）
     assert_container::<HeapStr<0>, _>(&s1!(""), true, "s1(empty)");
@@ -1197,6 +1357,22 @@ fn test_feature_force_heap_matrix() {
         &q_key!({ build_key: env!("OBFSTR2_TEST_KEY", "运行 *_key! 测试前请设置环境变量 OBFSTR2_TEST_KEY"), run_key: run_key() }, [1u64, 2, 3]),
         true,
         "q_key",
+    );
+
+    // dq 家族（3 个 u128 元素）
+    assert_container::<HeapBuffer<u128, 0>, _>(&dq1!([]), true, "dq1(empty)");
+    assert_container::<HeapBuffer<u128, 3>, _>(&dq1!([1u128, 2, 3]), true, "dq1");
+    assert_container::<HeapBuffer<u128, 3>, _>(&dq2!([1u128, 2, 3]), true, "dq2");
+    assert_container::<HeapBuffer<u128, 3>, _>(&dq3!([1u128, 2, 3]), true, "dq3");
+    assert_container::<HeapBuffer<u128, 3>, _>(
+        &dq_user!({ force_heap: None }, [1u128, 2, 3]),
+        true,
+        "dq_user(None)",
+    );
+    assert_container::<HeapBuffer<u128, 3>, _>(
+        &dq_key!({ build_key: env!("OBFSTR2_TEST_KEY", "运行 *_key! 测试前请设置环境变量 OBFSTR2_TEST_KEY"), run_key: run_key() }, [1u128, 2, 3]),
+        true,
+        "dq_key",
     );
 
     // f 家族（assets/fixture.bin = 6B）
@@ -1265,7 +1441,7 @@ fn test_feature_force_heap_matrix() {
 #[test]
 #[cfg(feature = "force_stack")]
 fn test_feature_force_stack_matrix() {
-    use obfstr2::{b_user, cs_user, cw_user, d_user, f_user, q_user, s_user, w_user};
+    use obfstr2::{b_user, cs_user, cw_user, d_user, dq_user, f_user, q_user, s_user, w_user};
 
     // s 家族（64B 长载荷）
     assert_container::<StackStr<64>, _>(
@@ -1383,6 +1559,27 @@ fn test_feature_force_stack_matrix() {
         ),
         false,
         "q_key(8u64)",
+    );
+
+    // dq 家族（4 × u128 = 64B）
+    assert_container::<StackBuffer<u128, 4>, _>(&dq1!([1u128, 2, 3, 4]), false, "dq1(4u128)");
+    assert_container::<StackBuffer<u128, 4>, _>(&dq2!([1u128, 2, 3, 4]), false, "dq2(4u128)");
+    assert_container::<StackBuffer<u128, 4>, _>(&dq3!([1u128, 2, 3, 4]), false, "dq3(4u128)");
+    assert_container::<StackBuffer<u128, 4>, _>(
+        &dq_user!(
+            { prefer_stack: false, force_heap: None },
+            [1u128, 2, 3, 4]
+        ),
+        false,
+        "dq_user(None, 4u128)",
+    );
+    assert_container::<StackBuffer<u128, 4>, _>(
+        &dq_key!(
+            { build_key: env!("OBFSTR2_TEST_KEY", "运行 *_key! 测试前请设置环境变量 OBFSTR2_TEST_KEY"), run_key: run_key() },
+            [1u128, 2, 3, 4]
+        ),
+        false,
+        "dq_key(4u128)",
     );
 
     // f 家族

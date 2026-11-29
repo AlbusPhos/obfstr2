@@ -6,7 +6,7 @@
 
 //! `obfstr2` 的内部过程宏实现 crate，无运行时，不可 doctest。
 //!
-//! 对外暴露 `s1~3!`、`b1~3!`、`d1~3!`、`q1~3!`、`f1~3!`、`i1~3!`、`fl1~3!`、`cs1~3!`、`w1~3!`、`cw1~3!`（低延迟 / 均衡 / 高强度三档）、`s_fmt!`，
+//! 对外暴露 `s1~3!`、`b1~3!`、`d1~3!`、`q1~3!`、`dq1~3!`、`f1~3!`、`i1~3!`、`fl1~3!`、`cs1~3!`、`w1~3!`、`cw1~3!`（低延迟 / 均衡 / 高强度三档）、`s_fmt!`，
 //! 以及 `*_user!` 自定义档与 `*_key!` / `*_key_user!` 动态密钥档的过程宏本体。
 //!
 //! # Warning
@@ -33,7 +33,7 @@ fn err_to_compile_error(span: proc_macro2::Span, msg: String) -> TokenStream {
 
 fn expand_str(
     input: TokenStream,
-    build: fn(String) -> Result<proc_macro2::TokenStream, String>,
+    build: fn(parse::ParsedSeq<u8>) -> Result<proc_macro2::TokenStream, String>,
 ) -> TokenStream {
     match parse::parse_str(input.into()) {
         Ok(s) => match build(s) {
@@ -46,7 +46,7 @@ fn expand_str(
 
 fn expand_bytes(
     input: TokenStream,
-    build: fn(Vec<u8>) -> Result<proc_macro2::TokenStream, String>,
+    build: fn(parse::ParsedSeq<u8>) -> Result<proc_macro2::TokenStream, String>,
 ) -> TokenStream {
     match parse::parse_bytes(input.into()) {
         Ok(bytes) => match build(bytes) {
@@ -100,7 +100,7 @@ fn expand_float(
 
 fn expand_cstr(
     input: TokenStream,
-    build: fn(Vec<u8>) -> Result<proc_macro2::TokenStream, String>,
+    build: fn(parse::ParsedSeq<u8>) -> Result<proc_macro2::TokenStream, String>,
 ) -> TokenStream {
     match parse::parse_cstr(input.into()) {
         Ok(payload) => match build(payload) {
@@ -115,7 +115,7 @@ fn expand_cwstr(
     input: TokenStream,
     build: fn(parse::ParsedCWide) -> Result<proc_macro2::TokenStream, String>,
 ) -> TokenStream {
-    match parse::parse_cwstr(input.into()) {
+    match parse::parse_cwords(input.into()) {
         Ok(parsed) => match build(parsed) {
             Ok(ts) => ts.into(),
             Err(e) => err_to_compile_error(proc_macro2::Span::call_site(), e),
@@ -128,7 +128,7 @@ fn expand_wstr(
     input: TokenStream,
     build: fn(parse::ParsedWide) -> Result<proc_macro2::TokenStream, String>,
 ) -> TokenStream {
-    match parse::parse_wstr(input.into()) {
+    match parse::parse_words(input.into()) {
         Ok(parsed) => match build(parsed) {
             Ok(ts) => ts.into(),
             Err(e) => err_to_compile_error(proc_macro2::Span::call_site(), e),
@@ -139,7 +139,7 @@ fn expand_wstr(
 
 fn expand_file(
     input: TokenStream,
-    build: fn(Vec<u8>) -> Result<proc_macro2::TokenStream, String>,
+    build: fn(parse::ParsedSeq<u8>) -> Result<proc_macro2::TokenStream, String>,
 ) -> TokenStream {
     match parse::parse_file(input.into()) {
         Ok(data) => match build(data) {
@@ -285,6 +285,41 @@ pub fn q3(input: TokenStream) -> TokenStream {
     expand_words(input, parse::parse_qwords, types::q3)
 }
 
+/// `u128` 数组混淆宏本体（低延迟档）：接受 `u128` 整数字面量数组（如
+/// `[0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEF, 1u128]`），展开为求值即得原文的
+/// `StackBuffer<u128, N>` / `HeapBuffer<u128, N>` 容器表达式。
+///
+/// # Warning
+///
+/// 内部实现，外部请使用 `obfstr2` 根 crate 的同名宏；宏本体与展开形态可随版本变更，不做稳定性承诺。
+/// 用户文档与可运行示例见 `obfstr2` 根 crate，覆盖见根 crate `tests/smoke.rs`。
+#[proc_macro]
+pub fn dq1(input: TokenStream) -> TokenStream {
+    expand_words(input, parse::parse_dqwords, types::dq1)
+}
+
+/// `u128` 数组混淆宏本体（均衡档）：输入与展开规则同 `dq1`。
+///
+/// # Warning
+///
+/// 内部实现，外部请使用 `obfstr2` 根 crate 的同名宏；宏本体与展开形态可随版本变更，不做稳定性承诺。
+/// 用户文档与可运行示例见 `obfstr2` 根 crate，覆盖见根 crate `tests/smoke.rs`。
+#[proc_macro]
+pub fn dq2(input: TokenStream) -> TokenStream {
+    expand_words(input, parse::parse_dqwords, types::dq2)
+}
+
+/// `u128` 数组混淆宏本体（高强度档）：输入与展开规则同 `dq1`。
+///
+/// # Warning
+///
+/// 内部实现，外部请使用 `obfstr2` 根 crate 的同名宏；宏本体与展开形态可随版本变更，不做稳定性承诺。
+/// 用户文档与可运行示例见 `obfstr2` 根 crate，覆盖见根 crate `tests/smoke.rs`。
+#[proc_macro]
+pub fn dq3(input: TokenStream) -> TokenStream {
+    expand_words(input, parse::parse_dqwords, types::dq3)
+}
+
 /// 文件混淆宏本体（低延迟档）：接受文件路径字面量（相对于被编译 crate 的
 /// `CARGO_MANIFEST_DIR` 解析），编译期读入文件内容并混淆；文件缺失或不可读时报编译错误。
 ///
@@ -327,7 +362,7 @@ pub fn f3(input: TokenStream) -> TokenStream {
 /// 用户文档与可运行示例见 `obfstr2` 根 crate，覆盖见根 crate `tests/s_fmt.rs`。
 #[proc_macro]
 pub fn s_fmt1(input: TokenStream) -> TokenStream {
-    fmt::sfmt(input.into(), types::s1).into()
+    fmt::sfmt(input.into(), |s| types::s1(s.into())).into()
 }
 
 /// 格式化字符串混淆宏本体（均衡档）：输入与展开规则同 `s_fmt`，字面量片段走 `s2` 档混淆。
@@ -338,7 +373,7 @@ pub fn s_fmt1(input: TokenStream) -> TokenStream {
 /// 用户文档与可运行示例见 `obfstr2` 根 crate，覆盖见根 crate `tests/s_fmt.rs`。
 #[proc_macro]
 pub fn s_fmt2(input: TokenStream) -> TokenStream {
-    fmt::sfmt(input.into(), types::s2).into()
+    fmt::sfmt(input.into(), |s| types::s2(s.into())).into()
 }
 
 /// 格式化字符串混淆宏本体（高强度档）：输入与展开规则同 `s_fmt`，字面量片段走 `s3` 档混淆。
@@ -349,7 +384,7 @@ pub fn s_fmt2(input: TokenStream) -> TokenStream {
 /// 用户文档与可运行示例见 `obfstr2` 根 crate，覆盖见根 crate `tests/s_fmt.rs`。
 #[proc_macro]
 pub fn s_fmt3(input: TokenStream) -> TokenStream {
-    fmt::sfmt(input.into(), types::s3).into()
+    fmt::sfmt(input.into(), |s| types::s3(s.into())).into()
 }
 
 /// 整数混淆宏本体（低延迟档）：只接受整数字面量（如 `42u8`、`-1`、`0xFFu16`，空后缀视为 `i32`），
@@ -588,6 +623,19 @@ pub fn q_user(input: TokenStream) -> TokenStream {
     expand_user(input, parse::parse_qwords_user, types::q_user)
 }
 
+/// `u128` 数组混淆宏本体（自定义档）：接受
+/// `({ key: val, ... }, [0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEF, 1u128])`，
+/// 以 `TIER_BALANCED` 为基底。
+///
+/// # Warning
+///
+/// 内部实现，外部请使用 `obfstr2` 根 crate 的同名宏；宏本体与展开形态可随版本变更，不做稳定性承诺。
+/// 用户文档与可运行示例见 `obfstr2` 根 crate，覆盖见根 crate `tests/smoke.rs` 与本 crate `tests/user.rs`。
+#[proc_macro]
+pub fn dq_user(input: TokenStream) -> TokenStream {
+    expand_user(input, parse::parse_dqwords_user, types::dq_user)
+}
+
 /// 文件混淆宏本体（自定义档）：接受 `({ key: val, ... }, "path")`，以 `TIER_BALANCED` 为基底。
 ///
 /// # Warning
@@ -609,7 +657,7 @@ pub fn f_user(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn s_fmt_user(input: TokenStream) -> TokenStream {
     match parse::split_user_prefix(input.into(), "s_fmt_user!") {
-        Ok((tier, rest)) => fmt::sfmt(rest, |s| types::s_user(s, tier.clone())).into(),
+        Ok((tier, rest)) => fmt::sfmt(rest, |s| types::s_user(s.into(), tier.clone())).into(),
         Err(e) => e.to_compile_error().into(),
     }
 }
@@ -656,7 +704,7 @@ pub fn cs_user(input: TokenStream) -> TokenStream {
 /// 用户文档与可运行示例见 `obfstr2` 根 crate，覆盖见根 crate `tests/smoke.rs`。
 #[proc_macro]
 pub fn w_user(input: TokenStream) -> TokenStream {
-    expand_user(input, parse::parse_wstr_user, types::w_user)
+    expand_user(input, parse::parse_words_user, types::w_user)
 }
 
 /// 宽 C 字符串混淆宏本体（自定义档）：接受 `({ key: val, ... }, "...")`，以 `TIER_BALANCED` 为基底。
@@ -667,7 +715,7 @@ pub fn w_user(input: TokenStream) -> TokenStream {
 /// 用户文档与可运行示例见 `obfstr2` 根 crate，覆盖见根 crate `tests/smoke.rs`。
 #[proc_macro]
 pub fn cw_user(input: TokenStream) -> TokenStream {
-    expand_user(input, parse::parse_cwstr_user, types::cw_user)
+    expand_user(input, parse::parse_cwords_user, types::cw_user)
 }
 
 // ── `*_key` 动态密钥档：`({ build_key, run_key }, 载荷)`，以 TIER_BALANCED 为基底 ──
@@ -741,6 +789,17 @@ pub fn q_key(input: TokenStream) -> TokenStream {
     expand_key(input, "q_key!", parse::parse_qwords_key, types::q_key)
 }
 
+/// `u128` 数组混淆宏本体（动态密钥档）：接受
+/// `({ build_key: ..., run_key: ... }, [0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEF, 1u128])`。
+///
+/// # Warning
+///
+/// 内部实现，外部请使用 `obfstr2` 根 crate 的同名宏；宏本体与展开形态可随版本变更，不做稳定性承诺。
+#[proc_macro]
+pub fn dq_key(input: TokenStream) -> TokenStream {
+    expand_key(input, "dq_key!", parse::parse_dqwords_key, types::dq_key)
+}
+
 /// 文件混淆宏本体（动态密钥档）：接受 `({ build_key: ..., run_key: ... }, "path")`。
 ///
 /// # Warning
@@ -759,7 +818,7 @@ pub fn f_key(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn s_fmt_key(input: TokenStream) -> TokenStream {
     match parse::split_key_prefix(input.into(), "s_fmt_key!") {
-        Ok((keys, rest)) => fmt::sfmt(rest, move |s| types::s_key(s, keys.clone())).into(),
+        Ok((keys, rest)) => fmt::sfmt(rest, move |s| types::s_key(s.into(), keys.clone())).into(),
         Err(e) => e.to_compile_error().into(),
     }
 }
@@ -801,7 +860,7 @@ pub fn cs_key(input: TokenStream) -> TokenStream {
 /// 内部实现，外部请使用 `obfstr2` 根 crate 的同名宏；宏本体与展开形态可随版本变更，不做稳定性承诺。
 #[proc_macro]
 pub fn w_key(input: TokenStream) -> TokenStream {
-    expand_key(input, "w_key!", parse::parse_wstr_key, types::w_key)
+    expand_key(input, "w_key!", parse::parse_words_key, types::w_key)
 }
 
 /// 宽 C 字符串混淆宏本体（动态密钥档）：接受 `({ build_key: ..., run_key: ... }, "...")`。
@@ -811,7 +870,7 @@ pub fn w_key(input: TokenStream) -> TokenStream {
 /// 内部实现，外部请使用 `obfstr2` 根 crate 的同名宏；宏本体与展开形态可随版本变更，不做稳定性承诺。
 #[proc_macro]
 pub fn cw_key(input: TokenStream) -> TokenStream {
-    expand_key(input, "cw_key!", parse::parse_cwstr_key, types::cw_key)
+    expand_key(input, "cw_key!", parse::parse_cwords_key, types::cw_key)
 }
 
 /// 字符串混淆宏本体（动态密钥 + 自定义档）：接受 `({ build_key, run_key }, { key: val, ... }, "...")`。
@@ -856,6 +915,17 @@ pub fn q_key_user(input: TokenStream) -> TokenStream {
     expand_key_user(input, parse::parse_qwords_key_user, types::q_key_user)
 }
 
+/// `u128` 数组混淆宏本体（动态密钥 + 自定义档）：接受
+/// `({ build_key, run_key }, { key: val, ... }, [0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEF, 1u128])`。
+///
+/// # Warning
+///
+/// 内部实现，外部请使用 `obfstr2` 根 crate 的同名宏；宏本体与展开形态可随版本变更，不做稳定性承诺。
+#[proc_macro]
+pub fn dq_key_user(input: TokenStream) -> TokenStream {
+    expand_key_user(input, parse::parse_dqwords_key_user, types::dq_key_user)
+}
+
 /// 文件混淆宏本体（动态密钥 + 自定义档）：接受 `({ build_key, run_key }, { key: val, ... }, "path")`。
 ///
 /// # Warning
@@ -875,7 +945,7 @@ pub fn f_key_user(input: TokenStream) -> TokenStream {
 pub fn s_fmt_key_user(input: TokenStream) -> TokenStream {
     match parse::split_key_user_prefix(input.into(), "s_fmt_key_user!") {
         Ok((keys, tier, rest)) => fmt::sfmt(rest, move |s| {
-            types::s_key_user(s, keys.clone(), tier.clone())
+            types::s_key_user(s.into(), keys.clone(), tier.clone())
         })
         .into(),
         Err(e) => e.to_compile_error().into(),
@@ -919,7 +989,7 @@ pub fn cs_key_user(input: TokenStream) -> TokenStream {
 /// 内部实现，外部请使用 `obfstr2` 根 crate 的同名宏；宏本体与展开形态可随版本变更，不做稳定性承诺。
 #[proc_macro]
 pub fn w_key_user(input: TokenStream) -> TokenStream {
-    expand_key_user(input, parse::parse_wstr_key_user, types::w_key_user)
+    expand_key_user(input, parse::parse_words_key_user, types::w_key_user)
 }
 
 /// 宽 C 字符串混淆宏本体（动态密钥 + 自定义档）：接受 `({ build_key, run_key }, { key: val, ... }, "...")`。
@@ -929,5 +999,5 @@ pub fn w_key_user(input: TokenStream) -> TokenStream {
 /// 内部实现，外部请使用 `obfstr2` 根 crate 的同名宏；宏本体与展开形态可随版本变更，不做稳定性承诺。
 #[proc_macro]
 pub fn cw_key_user(input: TokenStream) -> TokenStream {
-    expand_key_user(input, parse::parse_cwstr_key_user, types::cw_key_user)
+    expand_key_user(input, parse::parse_cwords_key_user, types::cw_key_user)
 }

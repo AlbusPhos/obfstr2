@@ -32,7 +32,7 @@ fn build_key_literal_forms() {
     ] {
         let (s, keys) = parse_str_key(quote!({ build_key: #input, run_key: key }, "hi"), "s_key!")
             .expect("literal build_key");
-        assert_eq!(s, "hi");
+        assert_eq!(s.units, b"hi");
         assert_eq!(keys.build_key, expected);
         assert!(keys.build_key_env.is_none());
         assert_eq!(keys.run_key.to_token_stream().to_string(), "key");
@@ -63,7 +63,7 @@ fn key_user_accepts_both_brace_layouts() {
         "hi"
     ))
     .expect("comma-separated key_user");
-    assert_eq!(s, "hi");
+    assert_eq!(s.units, b"hi");
     assert_eq!(keys.build_key, b"k");
     assert_eq!(tier.max_latency, 50);
 
@@ -73,7 +73,7 @@ fn key_user_accepts_both_brace_layouts() {
         "hi"
     ))
     .expect("adjacent-brace key_user");
-    assert_eq!(s, "hi");
+    assert_eq!(s.units, b"hi");
     assert_eq!(keys.build_key, b"k");
     assert!(tier.prefer_stack);
 }

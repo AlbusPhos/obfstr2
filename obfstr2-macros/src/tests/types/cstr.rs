@@ -22,7 +22,7 @@ fn token(s: &str) -> TokenStream2 {
 
 fn parse(s: &str) -> Vec<u8> {
     match parse_cstr(token(s)) {
-        Ok(p) => p,
+        Ok(p) => p.into_vec(),
         Err(e) => panic!("解析 {s:?} 失败: {e}"),
     }
 }
@@ -36,45 +36,58 @@ fn parse_err(s: &str) -> String {
 
 #[test]
 fn three_literal_forms_agree() {
-    assert_eq!(parse(r#""hi""#), b"hi");
-    assert_eq!(parse(r#"c"hi""#), b"hi");
-    assert_eq!(parse(r#"b"hi""#), b"hi");
-    assert_eq!(parse(r#""""#), b"");
-    assert_eq!(parse(r#"c"""#), b"");
-    assert_eq!(parse(r#"b"""#), b"");
+    // 解析层统一追加唯一结尾 NUL。
+    assert_eq!(parse(r#""hi""#), b"hi\0");
+    assert_eq!(parse(r#"c"hi""#), b"hi\0");
+    assert_eq!(parse(r#"b"hi""#), b"hi\0");
+    assert_eq!(parse(r#""""#), b"\0");
+    assert_eq!(parse(r#"c"""#), b"\0");
+    assert_eq!(parse(r#"b"""#), b"\0");
     // Unicode 与转义由各自字面量语义展开
-    assert_eq!(parse(r#""你好""#), "你好".as_bytes());
-    assert_eq!(parse(r#"c"a\nb""#), b"a\nb");
+    let mut expected = "你好".as_bytes().to_vec();
+    expected.push(0);
+    assert_eq!(parse(r#""你好""#), expected);
+    assert_eq!(parse(r#"c"a\nb""#), b"a\nb\0");
+}
+
+#[test]
+fn sequence_forms_accepted() {
+    assert_eq!(parse(r#"concat!("a", "b")"#), b"ab\0");
+    assert_eq!(parse("[0x61, b'b', 0x63]"), b"abc\0");
+    assert_eq!(parse("[0x61; 3]"), b"aaa\0");
+    // 显式结尾 NUL 不重复追加。
+    assert_eq!(parse(r#"b"hi\0""#), b"hi\0");
+    assert_eq!(parse(r#"c"hi""#), b"hi\0");
 }
 
 #[test]
 fn non_utf8_byte_str_accepted() {
     // CStr 不校验 UTF-8：b"..." 可表达任意非 NUL 字节
-    assert_eq!(parse(r#"b"\xff\xfe""#), vec![0xFF, 0xFE]);
+    assert_eq!(parse(r#"b"\xff\xfe""#), vec![0xFF, 0xFE, 0x00]);
 }
 
 #[test]
 fn interior_nul_rejected_with_position() {
     let e = parse_err(r#""a\0b""#);
     assert!(e.contains("内部 NUL") && e.contains("下标 1"), "实际: {e}");
-    let e = parse_err(r#"b"hi\0""#);
-    assert!(e.contains("内部 NUL"), "实际: {e}");
-    let e = parse_err(r#"b"\0""#);
+    let e = parse_err(r#"b"hi\0x""#);
+    assert!(e.contains("内部 NUL") && e.contains("下标 2"), "实际: {e}");
+    let e = parse_err(r#"b"\0x""#);
     assert!(e.contains("下标 0"), "实际: {e}");
 }
 
 #[test]
 fn non_literal_rejected() {
-    let e = parse_err("concat!(\"a\", \"b\")");
-    assert!(e.contains("只接受字符串"), "实际: {e}");
-    let e = parse_err("42");
-    assert!(e.contains("只接受字符串"), "实际: {e}");
+    for input in ["42", "some_expr"] {
+        let e = parse_err(input);
+        assert!(e.contains("只接受"), "实际: {e}");
+    }
 }
 
 #[test]
 fn polymorphic_two_expansions_differ() {
-    let a = cs2(b"poly".to_vec()).expect("cs2").to_string();
-    let b = cs2(b"poly".to_vec()).expect("cs2").to_string();
+    let a = cs2(b"poly\0".to_vec().into()).expect("cs2").to_string();
+    let b = cs2(b"poly\0".to_vec().into()).expect("cs2").to_string();
     assert_ne!(a, b, "两次展开应多态不同");
 }
 
@@ -82,8 +95,8 @@ fn polymorphic_two_expansions_differ() {
 fn tiers_accept_empty_and_single_byte() {
     for f in [cs1, cs2, cs3] {
         // 空载荷 → 仅结尾 NUL 的单字节内核（N = 1）
-        assert!(!f(Vec::new()).expect("tier").is_empty());
-        assert!(!f(vec![0x61]).expect("tier").is_empty());
+        assert!(!f(parse(r#""""#).into()).expect("tier").is_empty());
+        assert!(!f(parse(r#""A""#).into()).expect("tier").is_empty());
     }
 }
 
@@ -93,9 +106,13 @@ fn user_tier_accepts_custom_params() {
         prefer_stack: true,
         ..TIER_BALANCED.clone()
     };
-    assert!(!cs_user(b"poly".to_vec(), tier).expect("cs_user").is_empty());
     assert!(
-        !cs_user(Vec::new(), TIER_BALANCED.clone())
+        !cs_user(parse(r#""poly""#).into(), tier)
+            .expect("cs_user")
+            .is_empty()
+    );
+    assert!(
+        !cs_user(parse(r#""""#).into(), TIER_BALANCED.clone())
             .expect("cs_user")
             .is_empty()
     );

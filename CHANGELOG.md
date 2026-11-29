@@ -10,6 +10,20 @@
 
 ---
 
+## [0.6.1] - 2026-11-29
+
+### Added
+- 统一序列解析层 `SeqUnit` / `SeqPolicy` / `ParsedSeq<U>`：`sN!` / `bN!` / `csN!` / `wN!` / `cwN!` / `dN!` / `qN!` / `dqN!` 及 `build_key` 现统一支持 `"..."` / `c"..."` / `b"..."` / `[...]` / `[val; count]` / `concat!(...)`；各码元类型按自身约束校验范围、字符/字节字面量与 UTF-8
+- 新增 `u128` 定宽数组宏 `dq1!` / `dq2!` / `dq3!` 及 `dq_user!` / `dq_key!` / `dq_key_user!` 全系列变体；支持字符串/C 字符串/字节串字面量、`u128` 整数字面量/字符/字节字面量数组、重复数组与 `concat!(...)`，展开为 `StackBuffer<u128, N>` / `HeapBuffer<u128, N>` 容器（`Deref<Target = [u128]>`），按小端还原并在 `Drop` 时整段 volatile 清零
+
+### Changed
+- `csN!` / `cwN!` 的结尾 NUL 改由解析层统一处理（内部 NUL 拒绝、已有结尾 NUL 幂等去重、缺失时追加），`types::cstr` 不再二次追加；`wN!` / `cwN!` 内部改用 `ParsedSeq::to_le_bytes()` 统一小端编码
+- `dN!` / `qN!` / `dqN!` 的码元解析统一支持字符串码点、C 字符串（含结尾 `0`）、字节串与字符/字节字面量；`u16` 宽字符模式同步支持字节串与字节字面量
+- `types` 层入口直接接收 `ParsedSeq<U>`，避免解析层与档位层之间重复拆包/转换
+- 测试：仓库内 `.cargo/config.toml` 默认注入 `OBFSTR2_TEST_KEY`，本地直接运行 `cargo test` 即可满足动态密钥测试的编译期与运行期密钥一致性要求
+
+---
+
 ## [0.6.0] - 2026-11-28
 
 ### Added
@@ -207,7 +221,8 @@
 - 引入现代对称密码学设计要素（SPN、动态 S 盒 / P 盒、ARX、雪崩效应）以对抗 `angr` 等符号执行工具
 - 字符串 / 字节 / CStr 容器在离开作用域时执行 Volatile 擦除
 
-[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/AlbusPhos/obfstr2/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/AlbusPhos/obfstr2/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/AlbusPhos/obfstr2/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/AlbusPhos/obfstr2/compare/v0.5.1...v0.5.2

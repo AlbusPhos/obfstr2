@@ -253,6 +253,10 @@ fn nostd_no_alloc_batch() {
         .iter()
         .flat_map(|w| w.to_le_bytes())
         .collect();
+    let expected_dqwords: Vec<u8> = [0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10u128, 0]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
 
     let cases = vec![
         // 1. b1: 128 × 'a'，纯栈、无堆
@@ -323,6 +327,12 @@ fn nostd_no_alloc_batch() {
             body_word_bytes("obfstr2::q1!([0x0102_0304_0506_0708u64, 0])"),
             expected_qwords,
         ),
+        // 11. dq1: u128 数组小端字节流
+        (
+            "dq1_nostd",
+            body_word_bytes("obfstr2::dq1!([0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10u128, 0])"),
+            expected_dqwords,
+        ),
     ];
 
     run_nostd_batch(&obfstr2_dep(true), &cases);
@@ -354,6 +364,10 @@ fn nostd_default_features_batch() {
         .flat_map(|w| w.to_le_bytes())
         .collect();
     let expected_qwords: Vec<u8> = [0x0102_0304_0506_0708u64, 0]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    let expected_dqwords: Vec<u8> = [0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10u128, 0]
         .iter()
         .flat_map(|w| w.to_le_bytes())
         .collect();
@@ -410,6 +424,12 @@ fn nostd_default_features_batch() {
             "q2_nostd",
             body_word_bytes("obfstr2::q2!([0x0102_0304_0506_0708u64, 0])"),
             expected_qwords,
+        ),
+        // 8. dq2: 默认特性下可能随机展开为 HeapBuffer<u128>
+        (
+            "dq2_nostd",
+            body_word_bytes("obfstr2::dq2!([0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10u128, 0])"),
+            expected_dqwords,
         ),
     ];
 
