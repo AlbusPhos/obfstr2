@@ -1,16 +1,32 @@
-[package]
-name = "obfstr2"
+[workspace]
+resolver = "2"
+members = ["obfstr2-macros"]
+
+[workspace.package]
 version = "0.6.1"
 edition = "2024"
-resolver = "2"
 rust-version = "1.92"
 authors = ["AlbusPhos <owo.zzz@proton.me>"]
-description = "Polymorphic compile-time string/wide-str/wide-cstr/bytes/int/float/cstr/file obfuscation"
 license = "MPL-2.0"
+repository = "https://github.com/AlbusPhos/obfstr2"
+homepage = "https://deepwiki.com/AlbusPhos/obfstr2"
+
+[workspace.dependencies]
+obfstr2-macros = { version = "=0.6.1", path = "obfstr2-macros" }
+lib-unknown = { version = "0.7.0", default-features = false }
+
+[package]
+name = "obfstr2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Polymorphic compile-time string/wide-str/wide-cstr/bytes/int/float/cstr/file obfuscation"
+license.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/obfstr2"
-repository = "https://github.com/AlbusPhos/obfstr2"
-homepage = "https://github.com/AlbusPhos"
+repository.workspace = true
+homepage.workspace = true
 keywords = ["obfuscation", "string", "no-std", "compile-time", "polymorphic"]
 categories = ["no-std", "embedded"]
 
@@ -19,8 +35,8 @@ features = ["alloc", "anti-disassembly"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-obfstr2-macros = { version = "=0.6.1", path = "obfstr2-macros" }
-lib-unknown = { version = "=0.6.0", default-features = false, features = ["crypto", "types", "encoding", "hash-core", "lazy"] }
+obfstr2-macros = { workspace = true }
+lib-unknown = { workspace = true, features = ["crypto", "types", "encoding", "hash-core", "lock"] }
 anti-disassembly = { version = "0.1.0", optional = true, features = ["red-zone-safety"] }
 
 [features]
@@ -49,7 +65,7 @@ force_heap = ["alloc", "obfstr2-macros/force_heap"]
 force_stack = ["obfstr2-macros/force_stack"]
 
 [dev-dependencies]
-lib-unknown = { version = "=0.6.0", features = ["compiletest"] }
+lib-unknown = { version = "0.7.0", features = ["compiletest"] }
 
 [profile.release]
 strip = "symbols"
