@@ -10,6 +10,17 @@
 
 ---
 
+## [0.7.0] - 2026-12-06
+
+### Changed
+- 依赖升级：`lib-unknown` 由 `=0.6.0` 升级至 `0.7.0`（不再精确锁定，采用 `^0.7.0` 兼容范围）；上游 Feature `lazy` 更名为 `lock`，根 crate 显式启用的特性同步调整，`lib_unknown::lazy` 模块路径保持不变
+- 仓库结构：根包 `obfstr2` 与 `obfstr2-macros` 组成混合型 Cargo workspace，统一 `version` / `edition` / `rust-version` / 作者 / 许可证 / 仓库等信息与 `lib-unknown` 依赖版本，共享根目录 `Cargo.lock` 与 `target`
+- CI：格式、Clippy、测试、文档命令改用 `--workspace`，特性幂集与交叉目标检查继续针对 `-p obfstr2`
+- 发布：`publish` 流程合并为单 Job，使用 `cargo publish --workspace` 按依赖拓扑发布 `obfstr2-macros` 与 `obfstr2`
+- 文档：两个 crate 的 `homepage` 指向 deepwiki 文档站
+
+---
+
 ## [0.6.1] - 2026-11-29
 
 ### Added
@@ -221,7 +232,8 @@
 - 引入现代对称密码学设计要素（SPN、动态 S 盒 / P 盒、ARX、雪崩效应）以对抗 `angr` 等符号执行工具
 - 字符串 / 字节 / CStr 容器在离开作用域时执行 Volatile 擦除
 
-[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/AlbusPhos/obfstr2/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/AlbusPhos/obfstr2/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/AlbusPhos/obfstr2/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/AlbusPhos/obfstr2/compare/v0.5.2...v0.5.3

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["obfstr2-macros"]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.92"
 authors = ["AlbusPhos <owo.zzz@proton.me>"]
@@ -12,7 +12,7 @@ repository = "https://github.com/AlbusPhos/obfstr2"
 homepage = "https://deepwiki.com/AlbusPhos/obfstr2"
 
 [workspace.dependencies]
-obfstr2-macros = { version = "=0.6.1", path = "obfstr2-macros" }
+obfstr2-macros = { version = "=0.7.0", path = "obfstr2-macros" }
 lib-unknown = { version = "0.7.0", default-features = false }
 
 [package]
