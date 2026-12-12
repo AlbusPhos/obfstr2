@@ -10,7 +10,7 @@
 //! 本文件只保留输入校验（字面量形态、后缀、范围、NUL、UTF-8、文件存在性、密钥合法性），
 //! 不做加密与发射。文末为 `*_user!`、`*_key!` 与 `*_key_user!` 的花括号前缀统一解析。
 
-use crate::core::{TIER_BALANCED, TierParams};
+use crate::core::{OpaqueLevel, TIER_BALANCED, TierParams};
 use proc_macro2::{Delimiter, Span, TokenStream as TokenStream2, TokenTree};
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
@@ -1230,6 +1230,9 @@ fn parse_tier_overrides(stream: TokenStream2, brace_span: Span) -> syn::Result<T
                     tier.anti_disasm_garbage_range =
                         parse_u8_inclusive_range(input, "anti_disasm_garbage_range")?;
                 }
+                "opaque_level" => {
+                    tier.opaque_level = parse_opaque_level(input, "opaque_level")?;
+                }
                 _ => {
                     return Err(syn::Error::new_spanned(
                         key,
@@ -1237,7 +1240,7 @@ fn parse_tier_overrides(stream: TokenStream2, brace_span: Span) -> syn::Result<T
                             "未知的 TierParams 字段 `{key_str}`，可用字段：\
                              prefer_stack, force_heap, max_latency, min_security, security_factor, \
                              wrap_pct, junk_pct, cold_pct, pad_short, anti_disasm_pct, \
-                             anti_disasm_count_range, anti_disasm_garbage_range"
+                             anti_disasm_count_range, anti_disasm_garbage_range, opaque_level"
                         ),
                     ));
                 }
@@ -1266,6 +1269,31 @@ fn parse_u8_field(input: ParseStream, field: &str) -> syn::Result<u8> {
         .map_err(|_| input.error(format!("`{field}` 需要 0..=255 的无符号整数字面量")))?;
     lit.base10_parse::<u8>()
         .map_err(|_| syn::Error::new_spanned(&lit, format!("`{field}` 超出 u8 (0..=255) 范围")))
+}
+
+fn parse_opaque_level(input: ParseStream, field: &str) -> syn::Result<OpaqueLevel> {
+    let (value, span) = if input.peek(syn::LitStr) {
+        let lit: syn::LitStr = input.parse()?;
+        (lit.value(), lit.span())
+    } else {
+        let ident: syn::Ident = input.parse().map_err(|_| {
+            input.error(format!(
+                "`{field}` 需要 fast / medium / heavy / mix 标识符或字符串字面量"
+            ))
+        })?;
+        (ident.to_string(), ident.span())
+    };
+
+    match value.as_str() {
+        "fast" => Ok(OpaqueLevel::Fast),
+        "medium" => Ok(OpaqueLevel::Medium),
+        "heavy" => Ok(OpaqueLevel::Heavy),
+        "mix" => Ok(OpaqueLevel::Mix),
+        _ => Err(syn::Error::new(
+            span,
+            format!("`{field}` 仅支持 fast / medium / heavy / mix，实际 `{value}`"),
+        )),
+    }
 }
 
 fn parse_f64_field(input: ParseStream, field: &str) -> syn::Result<f64> {

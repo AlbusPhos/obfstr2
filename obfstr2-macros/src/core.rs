@@ -120,6 +120,20 @@ pub(crate) fn use_heap(
     }
 }
 
+/// 完整性检查使用的不透明谓词层级。
+///
+/// - `Fast`：仅 fast 层（约 12–117 ns）；
+/// - `Medium`：仅 medium 层（约 69–954 ns）；
+/// - `Heavy`：仅 heavy 层（约 1.27–4.26 µs）；
+/// - `Mix`：按上游 `opaque_true!` 的 fast:medium:heavy = 4:2:1 权重混合。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpaqueLevel {
+    Fast,
+    Medium,
+    Heavy,
+    Mix,
+}
+
 /// 强度档位公共参数（延迟上限 / 组合安全度下限 / 逐层非内联包装概率 / 短块预填充 / 堆栈偏好 / 反反汇编注入参数）。
 #[derive(Clone)]
 pub(crate) struct TierParams {
@@ -142,6 +156,9 @@ pub(crate) struct TierParams {
     pub(crate) anti_disasm_pct: u8,
     pub(crate) anti_disasm_count_range: RangeInclusive<u8>,
     pub(crate) anti_disasm_garbage_range: RangeInclusive<u8>,
+
+    /// 完整性检查使用的不透明谓词层级。
+    pub(crate) opaque_level: OpaqueLevel,
 }
 
 impl TierParams {
@@ -205,6 +222,7 @@ pub(crate) const TIER_LOW: TierParams = TierParams {
     anti_disasm_pct: 45,
     anti_disasm_count_range: 1..=1,
     anti_disasm_garbage_range: 1..=5,
+    opaque_level: OpaqueLevel::Fast,
 };
 
 /// 均衡档（`s2` / `b2` / `i2` / `fl2` / `cs2`）：堆栈随机（`alloc` 下 >16B 载荷 60% 走堆）。
@@ -221,6 +239,7 @@ pub(crate) const TIER_BALANCED: TierParams = TierParams {
     anti_disasm_pct: 60,
     anti_disasm_count_range: 1..=2,
     anti_disasm_garbage_range: 4..=10,
+    opaque_level: OpaqueLevel::Fast,
 };
 
 /// 高强度档（`s3` / `b3` / `i3` / `fl3` / `cs3`）：`alloc` 下主容器堆偏好（60% 走堆，≤16B 恒栈）。
@@ -237,6 +256,7 @@ pub(crate) const TIER_HIGH: TierParams = TierParams {
     anti_disasm_pct: 80,
     anti_disasm_count_range: 2..=3,
     anti_disasm_garbage_range: 8..=15,
+    opaque_level: OpaqueLevel::Fast,
 };
 
 fn available_crypto(chunk_size: usize, max_latency: u8) -> Vec<Crypto> {
@@ -668,6 +688,41 @@ fn pick_fast_opaque_predicate() -> (TokenStream2, bool) {
     }
 }
 
+/// 编译期随机选择一个 medium 层高级不透明谓词。
+fn pick_medium_opaque_predicate() -> (TokenStream2, bool) {
+    match random_range(0..4u8) {
+        0 => (quote!(medium::t_kaprekar_6174), true),
+        1 => (quote!(medium::f_collatz_convergence), false),
+        2 => (quote!(medium::t_lagrange_four_squares), true),
+        _ => (quote!(medium::f_two_squares_4k3), false),
+    }
+}
+
+/// 编译期随机选择一个 heavy 层高级不透明谓词。
+fn pick_heavy_opaque_predicate() -> (TokenStream2, bool) {
+    match random_range(0..2u8) {
+        0 => (quote!(heavy::t_adjacent_cubic_primes), true),
+        _ => (quote!(heavy::f_goldbach_even_split), false),
+    }
+}
+
+/// 按配置的层级选择一个高级不透明谓词。
+///
+/// `Mix` 复刻上游 `opaque_true!` 的权重：fast 组总权重 16、medium 组 8、
+/// heavy 组 2，即 fast:medium:heavy ≈ 4:2:1。
+fn pick_opaque_predicate(level: OpaqueLevel) -> (TokenStream2, bool) {
+    match level {
+        OpaqueLevel::Fast => pick_fast_opaque_predicate(),
+        OpaqueLevel::Medium => pick_medium_opaque_predicate(),
+        OpaqueLevel::Heavy => pick_heavy_opaque_predicate(),
+        OpaqueLevel::Mix => match random_range(0..26u8) {
+            0..=15 => pick_fast_opaque_predicate(),
+            16..=23 => pick_medium_opaque_predicate(),
+            _ => pick_heavy_opaque_predicate(),
+        },
+    }
+}
+
 /// 将完整性比较结果注入 `lib-unknown-opaque` 的 fast 层高级谓词，
 /// 再经抗优化分支分发决定是否擦除已解密容器。
 ///
@@ -678,8 +733,9 @@ fn gen_integrity_decision(
     final_ident: &Ident2,
     ghost_ident: &Ident2,
     cmp_op: &TokenStream2,
+    opaque_level: OpaqueLevel,
 ) -> TokenStream2 {
-    let (predicate, base_true) = pick_fast_opaque_predicate();
+    let (predicate, base_true) = pick_opaque_predicate(opaque_level);
     let n_arg = if base_true {
         quote!(!_keep)
     } else {
@@ -709,6 +765,7 @@ fn gen_integrity_check(
     final_ident: &Ident2,
     ghost_ident: &Ident2,
     sim_ghost: u64,
+    opaque_level: OpaqueLevel,
 ) -> TokenStream2 {
     let seed: u64 = random::<u64>() | 1; // 保证为奇数，在 Z_{2^64} 上可逆
     let c_lhs: u64 = random();
@@ -718,7 +775,7 @@ fn gen_integrity_check(
     // 当 (is_junk && use_eq) 或 (!is_junk && !use_eq) 时，运行期两侧应相等
     let should_equal = is_junk == use_eq;
     let cmp_op = if use_eq { quote!(==) } else { quote!(!=) };
-    let decision = gen_integrity_decision(final_ident, ghost_ident, &cmp_op);
+    let decision = gen_integrity_decision(final_ident, ghost_ident, &cmp_op, opaque_level);
 
     let mode = random_range(0..4_u8);
     match mode {
@@ -1081,8 +1138,13 @@ pub(crate) fn build_obfuscated_bytes(
             &tier,
         );
 
-        let integrity_check_ast =
-            gen_integrity_check(is_junk, &final_ident, &ghost_state, sim_ghost);
+        let integrity_check_ast = gen_integrity_check(
+            is_junk,
+            &final_ident,
+            &ghost_state,
+            sim_ghost,
+            tier.opaque_level,
+        );
         let wrap_chunk =
             random_range(0..100u8) < effective_wrap_pct(tier.wrap_pct, chunk_inline_count);
         let chunk_ret_ty = quote!(#chunk_type_path<#pt_len>);

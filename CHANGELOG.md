@@ -16,6 +16,7 @@
 - 依赖升级：`lib-unknown` 由 `0.7.0` 升级至 `0.8.0`
 - 完整性自擦除判定接入 `lib-unknown/opaque`：随机选择 fast 层高级谓词（MBA / Fibonacci GCD / 奇平方 / Pell），将真实比较结果注入谓词的运行时取反参数，再经 `verify` 校验与 `cfg_if!` 抗优化分发；保留原有 `ghost_state` / 明文指针绑定的数据相关性，错误密钥与解密链篡改仍会触发擦除
 - 根 crate 新增 `opaque` 模块重导出，便于下游直接复用不透明谓词、掩码令牌与抗优化分发
+- `*_user!` 新增 `opaque_level` 配置（`fast` / `medium` / `heavy` / `mix`），用于选择完整性检查使用的不透明谓词层级；预设档位默认均为 `fast`，`mix` 复刻上游 4:2:1 权重
 
 ---
 

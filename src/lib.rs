@@ -834,6 +834,7 @@ macro_rules! w3 {
 /// | `junk_pct` | `0..=100` | 垃圾块填充概率 |
 /// | `cold_pct` | `0..=100` | 冷数据延迟注入概率 |
 /// | `pad_short` | `bool` | 短块（< 16B）强制 PKCS7 预填充 |
+/// | `opaque_level` | `fast` / `medium` / `heavy` / `mix` | 完整性检查使用的不透明谓词层级；`mix` 按 fast:medium:heavy = 4:2:1 加权 |
 /// | `anti_disasm_pct` | `0..=100` | 反反汇编注入概率（需启用 `anti-disassembly` 特性） |
 /// | `anti_disasm_count_range` | `lo..=hi`（u8） | 反反汇编块数随机区间 |
 /// | `anti_disasm_garbage_range` | `lo..=hi`（u8） | 反反汇编垃圾字节基准随机区间 |

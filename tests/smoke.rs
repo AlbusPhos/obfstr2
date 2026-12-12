@@ -1019,29 +1019,60 @@ fn opaque_integrity_junk_roundtrip() {
 }
 
 #[test]
-fn opaque_fast_predicates_encode_integrity_bool() {
-    // 生成代码会随机选择 fast 层谓词，并把真实完整性布尔值作为运行时取反参数；
-    // 此处对四种谓词的全部 (x, keep) 组合做 roundtrip，防止上游语义变化静默破坏自擦除。
-    type FastPredicate = fn(u64, bool) -> u64;
-    let cases: [(&str, FastPredicate, bool); 4] = [
+fn opaque_predicates_encode_integrity_bool() {
+    // 生成代码会按 opaque_level 选择谓词，并把真实完整性布尔值作为运行时取反参数；
+    // 此处对全部 fast / medium / heavy 谓词的 (x, keep) 组合做 roundtrip，
+    // 防止上游语义变化静默破坏自擦除。
+    type OpaquePredicate = fn(u64, bool) -> u64;
+    let cases: [(&str, OpaquePredicate, bool); 10] = [
         (
-            "t_mba_identity",
+            "fast::t_mba_identity",
             obfstr2::opaque::calc::fast::t_mba_identity,
             true,
         ),
         (
-            "f_fib_gcd_identity",
+            "fast::f_fib_gcd_identity",
             obfstr2::opaque::calc::fast::f_fib_gcd_identity,
             false,
         ),
         (
-            "t_odd_square_mod8",
+            "fast::t_odd_square_mod8",
             obfstr2::opaque::calc::fast::t_odd_square_mod8,
             true,
         ),
         (
-            "f_pell_equation",
+            "fast::f_pell_equation",
             obfstr2::opaque::calc::fast::f_pell_equation,
+            false,
+        ),
+        (
+            "medium::t_kaprekar_6174",
+            obfstr2::opaque::calc::medium::t_kaprekar_6174,
+            true,
+        ),
+        (
+            "medium::f_collatz_convergence",
+            obfstr2::opaque::calc::medium::f_collatz_convergence,
+            false,
+        ),
+        (
+            "medium::t_lagrange_four_squares",
+            obfstr2::opaque::calc::medium::t_lagrange_four_squares,
+            true,
+        ),
+        (
+            "medium::f_two_squares_4k3",
+            obfstr2::opaque::calc::medium::f_two_squares_4k3,
+            false,
+        ),
+        (
+            "heavy::t_adjacent_cubic_primes",
+            obfstr2::opaque::calc::heavy::t_adjacent_cubic_primes,
+            true,
+        ),
+        (
+            "heavy::f_goldbach_even_split",
+            obfstr2::opaque::calc::heavy::f_goldbach_even_split,
             false,
         ),
     ];
@@ -1059,6 +1090,39 @@ fn opaque_fast_predicates_encode_integrity_bool() {
             }
         }
     }
+}
+
+#[test]
+fn opaque_levels_roundtrip() {
+    assert_eq!(
+        &*s_user!({ opaque_level: fast }, "opaque-fast"),
+        "opaque-fast"
+    );
+    assert_eq!(
+        &*s_user!({ opaque_level: medium }, "opaque-medium"),
+        "opaque-medium"
+    );
+    assert_eq!(
+        &*s_user!({ opaque_level: heavy }, "opaque-heavy"),
+        "opaque-heavy"
+    );
+    assert_eq!(&*s_user!({ opaque_level: mix }, "opaque-mix"), "opaque-mix");
+
+    // 强制垃圾块 + 外包，确认 heavy/mix 级别下保留与擦除路径都正确。
+    assert_eq!(
+        &*s_user!(
+            { opaque_level: heavy, junk_pct: 100, wrap_pct: 100 },
+            "opaque-heavy-junk"
+        ),
+        "opaque-heavy-junk"
+    );
+    assert_eq!(
+        &*b_user!(
+            { opaque_level: mix, junk_pct: 100, wrap_pct: 100 },
+            b"opaque-mix-junk"
+        ),
+        b"opaque-mix-junk"
+    );
 }
 
 // ── 独立容器类型（Stack* / Heap*）完整测试矩阵 ──────────────────────────────

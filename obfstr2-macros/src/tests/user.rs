@@ -38,6 +38,7 @@ fn empty_braces_equal_tier_balanced() {
     assert_eq!(tier.pad_short, TIER_BALANCED.pad_short);
     assert_eq!(tier.anti_disasm_pct, TIER_BALANCED.anti_disasm_pct);
     assert_eq!(tier.security_factor, TIER_BALANCED.security_factor);
+    assert_eq!(tier.opaque_level, TIER_BALANCED.opaque_level);
 }
 
 #[test]
@@ -55,6 +56,7 @@ fn override_all_field_types_and_trailing_comma() {
             junk_pct: 10,
             cold_pct: 5,
             pad_short: false,
+            opaque_level: mix,
         },
         [0x41, 0x42, 0x43],
     ))
@@ -69,6 +71,35 @@ fn override_all_field_types_and_trailing_comma() {
     assert_eq!(tier.wrap_pct, 25);
     assert_eq!(tier.junk_pct, 10);
     assert_eq!(tier.cold_pct, 5);
+    assert_eq!(tier.opaque_level, crate::core::OpaqueLevel::Mix);
+}
+
+#[test]
+fn opaque_level_parsing() {
+    use crate::core::OpaqueLevel;
+
+    for (value, expected) in [
+        (quote!(fast), OpaqueLevel::Fast),
+        (quote!(medium), OpaqueLevel::Medium),
+        (quote!(heavy), OpaqueLevel::Heavy),
+        (quote!(mix), OpaqueLevel::Mix),
+        (quote!("fast"), OpaqueLevel::Fast),
+        (quote!("medium"), OpaqueLevel::Medium),
+        (quote!("heavy"), OpaqueLevel::Heavy),
+        (quote!("mix"), OpaqueLevel::Mix),
+    ] {
+        let (_, tier) = parse_str_user(quote!({ opaque_level: #value }, "hi"))
+            .unwrap_or_else(|e| panic!("opaque_level {value} 解析失败: {e}"));
+        assert_eq!(tier.opaque_level, expected);
+    }
+
+    for invalid in [quote!(turbo), quote!("turbo"), quote!(3)] {
+        let err = err_of(parse_str_user(quote!(
+            { opaque_level: #invalid },
+            "hi"
+        )));
+        assert!(err.contains("opaque_level"), "实际: {err}");
+    }
 }
 
 /// 反反汇编字段覆盖：`parse_tier_overrides` 在未启用 `anti-disassembly` 特性时

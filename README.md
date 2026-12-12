@@ -187,6 +187,7 @@ fn main() {
 | `junk_pct`                  | `0..=100`                      |           `8` / **`18`** / `35`            | 拟真垃圾块伴生填充概率                                                                            |
 | `cold_pct`                  | `0..=100`                      |           `10` / **`20`** / `50`           | 外包函数附加 `#[cold]` 属性（冷热段剥离）的概率                                                   |
 | `pad_short`                 | `bool`                         |       `false` / **`true`** / `true`        | 短块（`< 16B`）强制前置 `pkcs7_16` 预填充（不计入层数与安全度预算）                               |
+| `opaque_level`              | `fast` / `medium` / `heavy` / `mix` |       `fast` / **`fast`** / `fast`        | 完整性检查使用的不透明谓词层级；`mix` 按 fast:medium:heavy = 4:2:1 加权（`heavy` 约 1.2–4.5 µs/chunk） |
 | `anti_disasm_pct`           | `0..=100`                      |           `45` / **`60`** / `80`           | 反反汇编花指令注入概率（需启用 `anti-disassembly` 特性）                                          |
 | `anti_disasm_count_range`   | `lo..=hi`（`u8`）              |      `1..=1` / **`1..=2`** / `2..=3`       | 单次注入的反反汇编块数随机区间                                                                    |
 | `anti_disasm_garbage_range` | `lo..=hi`（`u8`）              |     `1..=5` / **`4..=10`** / `8..=15`      | 反反汇编垃圾字节基准随机区间                                                                      |
