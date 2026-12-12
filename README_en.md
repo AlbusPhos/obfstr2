@@ -355,6 +355,19 @@ cargo test --test angr -- main --ignored --nocapture
 cargo test --test rust_deobf -- main --ignored --nocapture
 ```
 
+**CI heavy suites (`.github/workflows/heavy-tests.yml`):** the `#[ignore]`d suites above stay out of PR CI.
+On push to `main`, a commit-message tag triggers the matching suite (several tags may combine);
+suites can also be started manually via `workflow_dispatch`, and all of them run weekly
+on Mondays at 03:00 UTC:
+
+| Tag | Suite |
+|---|---|
+| `[run storages_latency]` | `test_storages_latency` |
+| `[run cryptos_latency]` | `test_cryptos_latency` |
+| `[run cryptos_security]` | `test_cryptos_security` (needs angr) |
+| `[run perf_report_release]` | `perf_report_release` |
+| `[run angr_and_rust_deobf]` | angr + rust-deobf regression tests |
+
 **Pre-Commit Linting & Formatting Checks:**
 ```bash
 # clippy --all-targets compiles dynamic-key tests using env!, requiring the same environment variable.

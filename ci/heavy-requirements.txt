@@ -1,0 +1,5 @@
+# Heavy Tests workflow (angr / rust-deobf regression suites) Python dependencies.
+# Versions pinned for reproducibility; verified with CPython 3.12
+# (angr self-check in the tests prints 21705.6, rust-deobf CLI works).
+angr==10.0.8
+rust-deobf==0.2.0

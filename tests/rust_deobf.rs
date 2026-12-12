@@ -274,7 +274,7 @@ rustflags = [
 "#,
     );
     // ── 阶段 1：基线对照（验证 rust-deobf 能够 5/5 全破传统 obfstr）──────────
-    let ret_base = runner.run(Some(Duration::from_secs(18)));
+    let ret_base = runner.run(Some(Duration::from_secs(180)));
     assert!(ret_base.ok, "基线构建/运行失败:\n{ret_base}");
     assert!(
         ret_base.stderr.is_empty(),
@@ -294,7 +294,7 @@ rustflags = [
     // ── 阶段 2：防御验证（验证 obfstr2 在均衡档 s2! 下实现 0 解出）──────────
     let obf_macro = "&*obfstr2::s2";
     runner.reset_main_code(&TEMPLATE.replace("[[obfstr]]", obf_macro));
-    let ret_obf = runner.run(Some(Duration::from_secs(18)));
+    let ret_obf = runner.run(Some(Duration::from_secs(180)));
     assert!(ret_obf.ok, "防御构建/运行失败:\n{ret_obf}");
     assert!(
         ret_obf.stderr.is_empty(),

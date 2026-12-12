@@ -93,7 +93,8 @@ struct AggregatedStat {
 fn test_cryptos_latency() {
     let mut runner = Runner::new("fn main() {}", &obfstr2_dep(false));
     runner.release(true);
-    let ret = runner.build(Some(Duration::from_secs(10)));
+    // 初始化构建需冷编译全部依赖（CI 4 核 runner 上远超本地），超时放宽到 300s。
+    let ret = runner.build(Some(Duration::from_secs(300)));
     if !ret.ok {
         println!("{}", ret);
         panic!("初始化构建测试环境失败");
@@ -764,7 +765,8 @@ rustflags = [
 ]
 "#,
     );
-    let init_ret = runner.build(Some(Duration::from_secs(20)));
+    // 初始化构建需冷编译全部依赖（CI 4 核 runner 上远超本地），超时放宽到 300s。
+    let init_ret = runner.build(Some(Duration::from_secs(300)));
     assert!(
         init_ret.ok,
         "初始化 x86_64-unknown-none 构建测试环境失败:\n{init_ret}"

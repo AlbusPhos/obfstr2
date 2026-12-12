@@ -302,7 +302,7 @@ rustflags = [
 ]
 "#,
     );
-    let ret_base = runner.run(Some(Duration::from_secs(18)));
+    let ret_base = runner.run(Some(Duration::from_secs(180)));
     assert!(ret_base.ok, "基线构建/运行失败:\n{ret_base}");
     assert!(
         ret_base.stderr.is_empty(),
@@ -318,7 +318,7 @@ rustflags = [
         "基准测试失败：angr 应该能够轻松逆向常规的 obfstr 字符串混淆！"
     );
     runner.reset_main_code(&TEMPLATE.replace("[[obfstr]]", "&*obfstr2::s3"));
-    let ret_obf = runner.run(Some(Duration::from_secs(18)));
+    let ret_obf = runner.run(Some(Duration::from_secs(180)));
     assert!(ret_obf.ok, "防御构建/运行失败:\n{ret_obf}");
     assert!(
         ret_obf.stderr.is_empty(),

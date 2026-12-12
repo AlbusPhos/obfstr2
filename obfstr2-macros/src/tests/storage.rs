@@ -27,7 +27,8 @@ struct StorageAggregatedStat {
 fn test_storages_latency() {
     let mut runner = Runner::new("fn main() {}", &obfstr2_dep(true));
     runner.release(true);
-    let ret = runner.build(Some(Duration::from_secs(15)));
+    // 初始化构建需冷编译全部依赖（CI 4 核 runner 上远超本地），超时放宽到 300s。
+    let ret = runner.build(Some(Duration::from_secs(300)));
     if !ret.ok {
         println!("{}", ret);
         panic!("初始化构建测试环境失败");

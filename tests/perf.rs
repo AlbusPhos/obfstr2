@@ -13,7 +13,8 @@ use std::time::Duration;
 const SIZES: &[usize] = &[8, 32, 256, 1024, 1024 * 256, 1024 * 1024, 1024 * 1024 * 10];
 // const SIZES: &[usize] = &[8, 32, 256, 1024, 1024 * 256];
 
-const TIMEOUT_SECS: u64 = 300;
+// 单次构建/运行超时：10MB CasualX 用例单次构建本地实测约 294s，CI 4 核 runner 更慢，故放宽到 1200s。
+const TIMEOUT_SECS: u64 = 1200;
 
 /// 每个尺寸下的用例数（明文基线 + CasualX + obfstr2 b1/b2/b3）。
 const PER_CHUNK: usize = 5;
@@ -246,7 +247,7 @@ fn render_report(rows: &[Row]) {
 }
 
 #[test]
-#[ignore = "全尺度覆盖压测，耗时约 2~3 分钟"]
+#[ignore = "全尺度覆盖压测，本地实测约 10 分钟，CI 上更慢"]
 fn perf_report_release() {
     let combined_deps = format!("{}\n{}", casual_dep(), obfstr2_dep());
 

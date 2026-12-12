@@ -1,0 +1,295 @@
+name: Heavy Tests
+# 长耗时 / 外部工具依赖的 #[ignore] 测试套件，在此工作流中运行：
+# - push 到 main 且提交信息包含标签时运行对应套件（可多个并行）：
+#     [run storages_latency]      -> test_storages_latency
+#     [run cryptos_latency]       -> test_cryptos_latency
+#     [run cryptos_security]      -> test_cryptos_security (needs angr)
+#     [run perf_report_release]   -> perf_report_release
+#     [run angr_and_rust_deobf]   -> angr + rust_deobf 回归测试
+# - 每周一 03:00 UTC 定期全量运行
+# - workflow_dispatch 可手动选择套件运行
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      run_all:
+        description: "Run all heavy suites"
+        type: boolean
+        default: false
+      storages_latency:
+        description: "Run test_storages_latency"
+        type: boolean
+        default: false
+      cryptos_latency:
+        description: "Run test_cryptos_latency"
+        type: boolean
+        default: false
+      cryptos_security:
+        description: "Run test_cryptos_security (needs angr)"
+        type: boolean
+        default: false
+      perf_report_release:
+        description: "Run perf_report_release"
+        type: boolean
+        default: false
+      angr_and_rust_deobf:
+        description: "Run angr + rust-deobf regression tests"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: always
+  # 动态密钥档测试的 build_key（编译期）与 run_key（运行期）读取源，两处必须一致（与 ci.yml 相同）。
+  OBFSTR2_TEST_KEY: obfstr2-ci-test-key-0123456789abcdef
+jobs:
+  detect:
+    name: detect heavy suites
+    runs-on: ubuntu-latest
+    outputs:
+      storages_latency: ${{ steps.scan.outputs.storages_latency }}
+      cryptos_latency: ${{ steps.scan.outputs.cryptos_latency }}
+      cryptos_security: ${{ steps.scan.outputs.cryptos_security }}
+      perf_report_release: ${{ steps.scan.outputs.perf_report_release }}
+      angr_and_rust_deobf: ${{ steps.scan.outputs.angr_and_rust_deobf }}
+    steps:
+      - id: scan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IN_RUN_ALL: ${{ inputs.run_all }}
+          IN_STORAGES_LATENCY: ${{ inputs.storages_latency }}
+          IN_CRYPTOS_LATENCY: ${{ inputs.cryptos_latency }}
+          IN_CRYPTOS_SECURITY: ${{ inputs.cryptos_security }}
+          IN_PERF_REPORT_RELEASE: ${{ inputs.perf_report_release }}
+          IN_ANGR_AND_RUST_DEOBF: ${{ inputs.angr_and_rust_deobf }}
+        run: |
+          set -uo pipefail
+          TAGS="storages_latency cryptos_latency cryptos_security perf_report_release angr_and_rust_deobf"
+          emit() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          all_on() { for t in $TAGS; do emit "$t" true; done; }
+
+          case "$EVENT_NAME" in
+            schedule)
+              echo "Weekly schedule: enabling all heavy suites"
+              all_on
+              ;;
+            workflow_dispatch)
+              if [ "${IN_RUN_ALL:-false}" = "true" ]; then
+                all_on
+              else
+                emit storages_latency "${IN_STORAGES_LATENCY:-false}"
+                emit cryptos_latency "${IN_CRYPTOS_LATENCY:-false}"
+                emit cryptos_security "${IN_CRYPTOS_SECURITY:-false}"
+                emit perf_report_release "${IN_PERF_REPORT_RELEASE:-false}"
+                emit angr_and_rust_deobf "${IN_ANGR_AND_RUST_DEOBF:-false}"
+              fi
+              ;;
+            *)
+              # push：扫描本次推送全部提交的信息（payload commits 超约 20 个会截断，squash 合并无碍）
+              msgs=$(jq -r '.commits[]?.message' "$GITHUB_EVENT_PATH")
+              for t in $TAGS; do
+                if printf '%s\n' "$msgs" | grep -qiF "[run $t]"; then
+                  emit "$t" true
+                else
+                  emit "$t" false
+                fi
+              done
+              ;;
+          esac
+
+          {
+            echo "### Heavy suites"
+            echo ""
+            echo "| Suite | Enabled |"
+            echo "| --- | --- |"
+            for t in $TAGS; do
+              echo "| $t | $(grep "^$t=" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2) |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  storages-latency:
+    name: storages_latency
+    needs: detect
+    if: needs.detect.outputs.storages_latency == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: Swatinem/rust-cache@v2
+      - name: Run storages latency calibration
+        run: |
+          set -o pipefail
+          cargo test -p obfstr2-macros --features alloc,anti-disassembly --lib tests::storage::test_storages_latency -- --ignored --nocapture 2>&1 | tee storages-latency.log
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: storages-latency-log
+          path: storages-latency.log
+          retention-days: 30
+          if-no-files-found: warn
+
+  cryptos-latency:
+    name: cryptos_latency
+    needs: detect
+    if: needs.detect.outputs.cryptos_latency == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: Swatinem/rust-cache@v2
+      - name: Run cryptos latency calibration
+        run: |
+          set -o pipefail
+          cargo test -p obfstr2-macros --features alloc,anti-disassembly --lib tests::crypto::test_cryptos_latency -- --ignored --nocapture 2>&1 | tee cryptos-latency.log
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cryptos-latency-log
+          path: cryptos-latency.log
+          retention-days: 30
+          if-no-files-found: warn
+
+  cryptos-security:
+    name: cryptos_security
+    needs: detect
+    if: needs.detect.outputs.cryptos_security == 'true'
+    runs-on: ubuntu-latest
+    # 最坏界 3 轮 x 6 尺寸 x 16 原语 x 30s angr 超时 ≈ 2.4h（实际有超时剪枝），取上限附近。
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ci/heavy-requirements.txt
+      - name: Install angr
+        run: |
+          python -m venv "$GITHUB_WORKSPACE/.venv-heavy"
+          "$GITHUB_WORKSPACE/.venv-heavy/bin/pip" install -r ci/heavy-requirements.txt
+          echo "VIRTUAL_ENV=$GITHUB_WORKSPACE/.venv-heavy" >> "$GITHUB_ENV"
+      - name: Run cryptos security calibration
+        run: |
+          set -o pipefail
+          cargo test -p obfstr2-macros --features alloc,anti-disassembly --lib tests::crypto::test_cryptos_security -- --ignored --nocapture 2>&1 | tee cryptos-security.log
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cryptos-security-log
+          path: cryptos-security.log
+          retention-days: 30
+          if-no-files-found: warn
+
+  perf-report:
+    name: perf_report_release
+    needs: detect
+    if: needs.detect.outputs.perf_report_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: Swatinem/rust-cache@v2
+      - name: Run perf report
+        run: |
+          set -o pipefail
+          cargo test -p obfstr2 --features alloc,anti-disassembly --test perf perf_report_release -- --ignored --nocapture 2>&1 | tee perf-report.log
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-report-log
+          path: perf-report.log
+          retention-days: 30
+          if-no-files-found: warn
+
+  angr:
+    name: angr
+    needs: detect
+    if: needs.detect.outputs.angr_and_rust_deobf == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ci/heavy-requirements.txt
+      - name: Install angr
+        run: |
+          python -m venv "$GITHUB_WORKSPACE/.venv-heavy"
+          "$GITHUB_WORKSPACE/.venv-heavy/bin/pip" install -r ci/heavy-requirements.txt
+          echo "VIRTUAL_ENV=$GITHUB_WORKSPACE/.venv-heavy" >> "$GITHUB_ENV"
+      - name: Run angr regression test
+        run: |
+          set -o pipefail
+          cargo test -p obfstr2 --features alloc,anti-disassembly --test angr main -- --ignored --nocapture 2>&1 | tee angr.log
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: angr-log
+          path: angr.log
+          retention-days: 30
+          if-no-files-found: warn
+
+  rust-deobf:
+    name: rust_deobf
+    needs: detect
+    if: needs.detect.outputs.angr_and_rust_deobf == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ci/heavy-requirements.txt
+      - name: Install rust-deobf
+        run: |
+          python -m venv "$GITHUB_WORKSPACE/.venv-heavy"
+          "$GITHUB_WORKSPACE/.venv-heavy/bin/pip" install -r ci/heavy-requirements.txt
+          echo "VIRTUAL_ENV=$GITHUB_WORKSPACE/.venv-heavy" >> "$GITHUB_ENV"
+      - name: Run rust-deobf regression test
+        run: |
+          set -o pipefail
+          cargo test -p obfstr2 --features alloc,anti-disassembly --test rust_deobf main -- --ignored --nocapture 2>&1 | tee rust-deobf.log
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-deobf-log
+          path: rust-deobf.log
+          retention-days: 30
+          if-no-files-found: warn

@@ -345,6 +345,18 @@ cargo test --test angr -- main --ignored --nocapture
 cargo test --test rust_deobf -- main --ignored --nocapture
 ```
 
+**CI 重型测试（`.github/workflows/heavy-tests.yml`）：** 上述 `#[ignore]` 套件不进 PR CI，
+改为在提交信息中带标签时于 push 到 `main` 后触发（可叠加多个），或手动 `workflow_dispatch` 触发；
+每周一 03:00 UTC 定期全量运行：
+
+| 标签 | 套件 |
+|---|---|
+| `[run storages_latency]` | `test_storages_latency` |
+| `[run cryptos_latency]` | `test_cryptos_latency` |
+| `[run cryptos_security]` | `test_cryptos_security`（需 angr） |
+| `[run perf_report_release]` | `perf_report_release` |
+| `[run angr_and_rust_deobf]` | angr + rust-deobf 回归测试 |
+
 **提交前代码规范检查：**
 ```bash
 # clippy --all-targets 会编译含 env! 的动态密钥测试，需设置同名环境变量。
