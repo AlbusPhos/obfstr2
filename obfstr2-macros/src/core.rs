@@ -655,6 +655,54 @@ fn build_dec_layers(
     (prelude, body, cur)
 }
 
+/// 编译期随机选择一个 fast 层高级不透明谓词。
+///
+/// 返回 `(相对路径, 基础结果)`；恒真谓词需要传入 `!keep`，
+/// 恒假谓词需要传入 `keep`，使 `verify` 还原出真实的完整性结果。
+fn pick_fast_opaque_predicate() -> (TokenStream2, bool) {
+    match random_range(0..4u8) {
+        0 => (quote!(fast::t_mba_identity), true),
+        1 => (quote!(fast::f_fib_gcd_identity), false),
+        2 => (quote!(fast::t_odd_square_mod8), true),
+        _ => (quote!(fast::f_pell_equation), false),
+    }
+}
+
+/// 将完整性比较结果注入 `lib-unknown-opaque` 的 fast 层高级谓词，
+/// 再经抗优化分支分发决定是否擦除已解密容器。
+///
+/// `_lhs` / `_rhs` 由调用点提前生成，保持与 `ghost_state`、明文指针的绑定；
+/// 谓词的运行时 `n` 参数承载真实完整性布尔值，因此 MBA / Fibonacci GCD /
+/// 奇平方 / Pell 等高级算法会实际执行，而不是只使用 token 掩码层。
+fn gen_integrity_decision(
+    final_ident: &Ident2,
+    ghost_ident: &Ident2,
+    cmp_op: &TokenStream2,
+) -> TokenStream2 {
+    let (predicate, base_true) = pick_fast_opaque_predicate();
+    let n_arg = if base_true {
+        quote!(!_keep)
+    } else {
+        quote!(_keep)
+    };
+
+    quote! {
+        let _wipe = ::core::hint::black_box(_lhs #cmp_op _rhs);
+        let _keep = !_wipe;
+        let _token = ::obfstr2::opaque::calc::#predicate(
+            ::core::hint::black_box(#ghost_ident) ^ _lhs ^ _rhs,
+            #n_arg,
+        );
+        let _trusted = matches!(::obfstr2::opaque::verify(_token), Ok(true));
+        let _buf_ref = &mut #final_ident;
+        ::obfstr2::opaque::cfg_if!(
+            _trusted,
+            {},
+            { _buf_ref.wipe_data(); }
+        );
+    }
+}
+
 /// 生成数学不透明谓词。
 fn gen_integrity_check(
     is_junk: bool,
@@ -670,6 +718,7 @@ fn gen_integrity_check(
     // 当 (is_junk && use_eq) 或 (!is_junk && !use_eq) 时，运行期两侧应相等
     let should_equal = is_junk == use_eq;
     let cmp_op = if use_eq { quote!(==) } else { quote!(!=) };
+    let decision = gen_integrity_decision(final_ident, ghost_ident, &cmp_op);
 
     let mode = random_range(0..4_u8);
     match mode {
@@ -697,9 +746,7 @@ fn gen_integrity_check(
                     .wrapping_mul(#seed);
                 let _lhs = _a.wrapping_mul(#k_inv).wrapping_add(_ctx).wrapping_add(#c_lhs);
                 let _rhs = _b.wrapping_add(#c_rhs);
-                if ::core::hint::black_box(_lhs #cmp_op _rhs) {
-                    #final_ident.wipe_data();
-                }
+                #decision
             }
         }
 
@@ -729,9 +776,7 @@ fn gen_integrity_check(
                     .wrapping_add(_re_ghost);
                 let _lhs = _pop_a.wrapping_mul(#odd_c).wrapping_add(_ctx).wrapping_add(#c_lhs);
                 let _rhs = _pop_b.wrapping_mul(#odd_c).wrapping_add(#c_rhs);
-                if ::core::hint::black_box(_lhs #cmp_op _rhs) {
-                    #final_ident.wipe_data();
-                }
+                #decision
             }
         }
 
@@ -759,9 +804,7 @@ fn gen_integrity_check(
                     .wrapping_add(_sq & !7u64)
                     .wrapping_add(#c_lhs);
                 let _rhs = _sq.wrapping_sub(1).wrapping_add(#c_rhs);
-                if ::core::hint::black_box(_lhs #cmp_op _rhs) {
-                    #final_ident.wipe_data();
-                }
+                #decision
             }
         }
 
@@ -784,9 +827,7 @@ fn gen_integrity_check(
                 let _ctx = _x.wrapping_add(#c_lhs).wrapping_mul(#seed);
                 let _lhs = (_mba_a ^ #k_inv).wrapping_add(_ctx);
                 let _rhs = (_mba_b ^ #k_inv).wrapping_add(#c_rhs);
-                if ::core::hint::black_box(_lhs #cmp_op _rhs) {
-                    #final_ident.wipe_data();
-                }
+                #decision
             }
         }
     }

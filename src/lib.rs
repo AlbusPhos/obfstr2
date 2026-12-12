@@ -16,6 +16,8 @@ pub use lib_unknown::encoding;
 pub use lib_unknown::errors;
 /// 重导出 `lib_unknown::hash`，供动态密钥宏在展开代码中派生 `ghost_state` 绑定。
 pub use lib_unknown::hash;
+/// 重导出 `lib_unknown::opaque`，提供不透明谓词、掩码令牌校验与抗优化分支分发。
+pub use lib_unknown::opaque;
 /// 重导出 `lib_unknown::types`，提供 `StackStr` / `HeapBytes` 等运行时容器类型。
 pub use lib_unknown::types;
 

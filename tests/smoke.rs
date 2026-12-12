@@ -993,6 +993,72 @@ fn test_lib_unknown() {
     assert_eq!(a, u64::MAX);
     assert_eq!(b, 0xfffffff333);
     assert_eq!(c, 1111);
+
+    // `opaque` 再导出：恒真/恒假谓词令牌、掩码校验与抗优化分发均可用。
+    assert!(matches!(
+        obfstr2::opaque::verify(obfstr2::opaque::opaque_true_fast!(0x5EED)),
+        Ok(true)
+    ));
+    assert!(matches!(
+        obfstr2::opaque::verify(obfstr2::opaque::opaque_false_fast!(0x5EED)),
+        Ok(false)
+    ));
+    let token = obfstr2::opaque::mask(0xDEAD_BEEF, true);
+    assert!(matches!(obfstr2::opaque::verify(token), Ok(true)));
+    assert_eq!(obfstr2::opaque::cfg_if!(true, { 1u8 }, { 2u8 }), 1);
+}
+
+#[test]
+fn opaque_integrity_junk_roundtrip() {
+    // 强制 100% 垃圾块 + 100% 外包，覆盖 opaque 完整性判定的保留与擦除两条路径。
+    let s = s_user!({ junk_pct: 100, wrap_pct: 100 }, "opaque-junk-integrity");
+    assert_eq!(&*s, "opaque-junk-integrity");
+
+    let b = b_user!({ junk_pct: 100, wrap_pct: 100 }, b"opaque-junk-bytes");
+    assert_eq!(&*b, b"opaque-junk-bytes");
+}
+
+#[test]
+fn opaque_fast_predicates_encode_integrity_bool() {
+    // 生成代码会随机选择 fast 层谓词，并把真实完整性布尔值作为运行时取反参数；
+    // 此处对四种谓词的全部 (x, keep) 组合做 roundtrip，防止上游语义变化静默破坏自擦除。
+    type FastPredicate = fn(u64, bool) -> u64;
+    let cases: [(&str, FastPredicate, bool); 4] = [
+        (
+            "t_mba_identity",
+            obfstr2::opaque::calc::fast::t_mba_identity,
+            true,
+        ),
+        (
+            "f_fib_gcd_identity",
+            obfstr2::opaque::calc::fast::f_fib_gcd_identity,
+            false,
+        ),
+        (
+            "t_odd_square_mod8",
+            obfstr2::opaque::calc::fast::t_odd_square_mod8,
+            true,
+        ),
+        (
+            "f_pell_equation",
+            obfstr2::opaque::calc::fast::f_pell_equation,
+            false,
+        ),
+    ];
+
+    for (name, predicate, base_true) in cases {
+        for keep in [false, true] {
+            for x in [0u64, 1, 42, 0xDEAD_BEEF, u64::MAX] {
+                let n = if base_true { !keep } else { keep };
+                let token = predicate(x, n);
+                assert_eq!(
+                    matches!(obfstr2::opaque::verify(token), Ok(true)),
+                    keep,
+                    "{name}: x={x:#x}, keep={keep}"
+                );
+            }
+        }
+    }
 }
 
 // ── 独立容器类型（Stack* / Heap*）完整测试矩阵 ──────────────────────────────

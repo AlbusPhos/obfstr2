@@ -134,9 +134,9 @@ fn main() {
 |:------------------------|:---------------------------------------------------------|:---------------------------------------------------------------------------|:--------------------------------------------------------------------------------------------------|
 | `s1!` ~ `s3!`           | `"hello"`                                                | `StackStr<N>` / `HeapStr<N>`（`Deref<Target = str>`）                      | UTF-8 字符串容器。                                                                                |
 | `b1!` ~ `b3!`           | `b"abc"` 或 `[0x41, 66]`                                 | `StackBytes<N>` / `HeapBytes<N>`（`Deref<Target = [u8]>`）                 | 数组元素范围 `0..=255`。                                                                          |
-| `d1!` ~ `d3!`           | `[0xDEAD_BEEF, 1u32]`                                    | `StackU32<N>` / `HeapU32<N>`（`Deref<Target = [u32]>`）                    | `u32` 整数字面量/字符/字节字面量数组，或字符串码点；按小端还原，`N` 为元素个数。                    |
-| `q1!` ~ `q3!`           | `[0x0123_4567_89AB_CDEF, 1u64]`                          | `StackU64<N>` / `HeapU64<N>`（`Deref<Target = [u64]>`）                    | `u64` 整数字面量/字符/字节字面量数组，或字符串码点；按小端还原，`N` 为元素个数。                    |
-| `dq1!` ~ `dq3!`         | `[0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEF, 1u128]`     | `StackBuffer<u128, N>` / `HeapBuffer<u128, N>`（`Deref<Target = [u128]>`） | `u128` 整数字面量/字符/字节字面量数组，或字符串码点；按小端还原，`N` 为元素个数。                   |
+| `d1!` ~ `d3!`           | `[0xDEAD_BEEF, 1u32]`                                    | `StackU32<N>` / `HeapU32<N>`（`Deref<Target = [u32]>`）                    | `u32` 整数字面量/字符/字节字面量数组，或字符串码点；按小端还原，`N` 为元素个数。                  |
+| `q1!` ~ `q3!`           | `[0x0123_4567_89AB_CDEF, 1u64]`                          | `StackU64<N>` / `HeapU64<N>`（`Deref<Target = [u64]>`）                    | `u64` 整数字面量/字符/字节字面量数组，或字符串码点；按小端还原，`N` 为元素个数。                  |
+| `dq1!` ~ `dq3!`         | `[0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEF, 1u128]`     | `StackBuffer<u128, N>` / `HeapBuffer<u128, N>`（`Deref<Target = [u128]>`） | `u128` 整数字面量/字符/字节字面量数组，或字符串码点；按小端还原，`N` 为元素个数。                 |
 | `cs1!` ~ `cs3!`         | `c"..."` / `"..."` / `b"..."`                            | `StackCStr<N>` / `HeapCStr<N>`（`Deref<Target = CStr>`）                   | 自动追加结尾 `\0`，运行时零拷贝还原；非 UTF-8 请用 `b"..."`；**严禁内部含 NUL**。                 |
 | `w1!` ~ `w3!`           | `"a\0b"`                                                 | `StackU16<N>` / `HeapU16<N>`（`Deref<Target = [u16]>`）                    | 编译期转 UTF-16；**不追加**结尾 NUL，**允许**内部含 NUL（适用于长度前缀 API）。                   |
 | `cw1!` ~ `cw3!`         | `"kernel32.dll"`                                         | `StackU16<N>` / `HeapU16<N>`（`Deref<Target = [u16]>`）                    | 编译期转 UTF-16 并**自动追加结尾 `0u16`**；**严禁内部含 NUL**；`as_ptr()` 可直投 Win32 `PCWSTR`。 |
@@ -217,6 +217,7 @@ fn main() {
 | `const_random!`                    | 编译期伪随机整数，支持 `()`（`u64`）、`(Type)`、`(Type, "salt")`；可用于 `const`/`static` |
 | `hide_array!` / `hide_array_lazy!` | 编译期 XOR 掩码数组隐藏（求值即还原 / `LazyLock` 首次访问还原）                           |
 | `lazy::LazyLock` / `OnceLock`      | `no_std` 兼容的惰性初始化容器                                                             |
+| `opaque`                           | 不透明谓词令牌、`mask` / `verify` 掩码校验与 `cfg_if!` / `cfg_match!` 抗优化分支分发       |
 
 ```rust
 use obfstr2::{const_random, hide_array, hide_array_lazy, s_user, lazy::LazyLock, types::str::StackStr};

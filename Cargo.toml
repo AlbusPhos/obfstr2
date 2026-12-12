@@ -13,7 +13,7 @@ homepage = "https://deepwiki.com/AlbusPhos/obfstr2"
 
 [workspace.dependencies]
 obfstr2-macros = { version = "=0.7.0", path = "obfstr2-macros" }
-lib-unknown = { version = "0.7.0", default-features = false }
+lib-unknown = { version = "0.8.0", default-features = false }
 
 [package]
 name = "obfstr2"
@@ -36,7 +36,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 obfstr2-macros = { workspace = true }
-lib-unknown = { workspace = true, features = ["crypto", "types", "encoding", "hash-core", "lock"] }
+lib-unknown = { workspace = true, features = ["crypto", "types", "encoding", "hash-core", "lock", "opaque"] }
 anti-disassembly = { version = "0.1.0", optional = true, features = ["red-zone-safety"] }
 
 [features]
@@ -65,7 +65,7 @@ force_heap = ["alloc", "obfstr2-macros/force_heap"]
 force_stack = ["obfstr2-macros/force_stack"]
 
 [dev-dependencies]
-lib-unknown = { version = "0.7.0", features = ["compiletest"] }
+lib-unknown = { version = "0.8.0", features = ["compiletest"] }
 
 [profile.release]
 strip = "symbols"
