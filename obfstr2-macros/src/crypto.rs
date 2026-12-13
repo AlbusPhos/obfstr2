@@ -92,7 +92,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             },
             name: "cbc_xor",
             support: |_len| true,
-            security: 3,
+            security: 2,
             latency: 2,
             metrics: CryptoMetrics {
                 attack_complexity: 22,
@@ -230,7 +230,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             name: "mse_no_s",
             support: |_len| true,
             security: 46,
-            latency: 43,
+            latency: 47,
             // 在 mse_no_ps 基础上叠加每字节动态变异的双向 P-Box (DYB<8>::swap_by_val)，比特路由随历史状态演变
             metrics: CryptoMetrics {
                 attack_complexity: 86,
@@ -256,7 +256,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             name: "mse",
             support: |_len| true,
             security: 57,
-            latency: 67,
+            latency: 71,
             // 完整形态：含 gen_s 初始化分摊 + 双向动态变异 S-Box/P-Box + 128位超越数派生 + 浮点位运算
             metrics: CryptoMetrics {
                 attack_complexity: 96,
@@ -298,7 +298,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             name: "mse2",
             support: |len| len > 0,
             security: 60,
-            latency: 93,
+            latency: 92,
             // 64B 分组 + 4 轮 8-word ARX/动态盒；初始化摊销高，但分组级扩散与密钥扩展显著强于逐字节 mse
             metrics: CryptoMetrics {
                 attack_complexity: 95,
@@ -331,7 +331,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             name: "sbox_static",
             support: |_len| true,
             security: 1,
-            latency: 2,
+            latency: 3,
             // 单纯查表开销极低；虽有 dice0 多表切换与段名伪装，但二进制内 S2 表固定且无密钥参与，易被整表提取
             metrics: CryptoMetrics {
                 attack_complexity: 8,
@@ -367,8 +367,8 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             },
             name: "pbox_dynamic",
             support: |_len| true,
-            security: 20,
-            latency: 16,
+            security: 19,
+            latency: 19,
             // 含 gen_p + inv_p 初始化及每字节 8 次比特提取循环；同一块内各字节共用同一比特置换表
             metrics: CryptoMetrics {
                 attack_complexity: 32,
@@ -405,7 +405,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             name: "sbox_dynamic",
             support: |_len| true,
             security: 38,
-            latency: 39,
+            latency: 41,
             // 循环查表仅 3 周期，但 gen_s (256次洗牌) + inv_s 初始化开销达 ~3800 周期，短字符串分摊 CPB 较高；消除了静态表特征
             metrics: CryptoMetrics {
                 attack_complexity: 46,
@@ -449,7 +449,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             name: "pkcs7_16",
             support: |_len| true,
             security: 3,
-            latency: 5,
+            latency: 4,
             // 隐藏明文真实长度，运行期引入常数时间位掩码去填充校验循环
             metrics: CryptoMetrics {
                 attack_complexity: 10,
@@ -481,7 +481,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             name: "fisher_yates",
             support: |_len| true,
             security: 30,
-            latency: 23,
+            latency: 27,
             // 唯一具备跨字节全局位置扩散能力的原语；底层采用 rp128 + Lemire 128位无偏乘法区间映射 + 拒绝采样循环
             metrics: CryptoMetrics {
                 attack_complexity: 68,
@@ -523,8 +523,8 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             },
             name: "rot_xor_f",
             support: |_len| true,
-            security: 39,
-            latency: 34,
+            security: 32,
+            latency: 24,
             // f_xor_u8 (约220周期) + f_rotate_right_u8 (约55周期) + mix64；F5 伪代码被浮点除法与指数构造严重污染
             metrics: CryptoMetrics {
                 attack_complexity: 52,
@@ -568,8 +568,8 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             },
             name: "xor_diff_f",
             support: |_len| true,
-            security: 39,
-            latency: 32,
+            security: 27,
+            latency: 19,
             // 结合前向密文差分反馈与 f_xor_u8 浮点代数重构，兼具跨字节状态耦合与高反编译认知阻力
             metrics: CryptoMetrics {
                 attack_complexity: 64,
@@ -602,8 +602,8 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             },
             name: "chacha20",
             support: |_len| true,
-            security: 36,
-            latency: 37,
+            security: 25,
+            latency: 25,
             // 密码学强度满分，但白盒威胁模型下若 ARX 轮特征被识别.
             metrics: CryptoMetrics {
                 attack_complexity: 62,
@@ -682,7 +682,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             name: "spn_2r",
             support: |_len| true,
             security: 48,
-            latency: 61,
+            latency: 66,
             // 2轮完整的 gen_s + inv_s + gen_p + inv_p 动态盒生成与求逆（初始化约7900周期），短字符串分摊 CPB 较高
             metrics: CryptoMetrics {
                 attack_complexity: 74,

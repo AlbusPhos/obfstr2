@@ -93,7 +93,7 @@ macro_rules! int_array_storage {
                 }
             },
             support: |size| (128..=4096).contains(&size),
-            latency: 10,
+            latency: 14,
         }
     };
 }
@@ -285,7 +285,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (8..=8192).contains(&size),
-            latency: 85,
+            latency: 99,
         },
         // MAC 地址隐写存储策略
         Storage {
@@ -313,7 +313,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (6..=386).contains(&size),
-            latency: 80,
+            latency: 44,
         },
         // UUID 隐写存储策略
         Storage {
@@ -356,7 +356,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (8..=512).contains(&size),
-            latency: 68,
+            latency: 36,
         },
         // IPv6 隐写存储策略
         Storage {
@@ -399,7 +399,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (8..=512).contains(&size),
-            latency: 71,
+            latency: 37,
         },
         // PEM 格式拟真存储策略（单连续字符串 + 抗 LLVM DCE 优化）
         Storage {
@@ -489,7 +489,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (128..=8192).contains(&size),
-            latency: 66,
+            latency: 51,
         },
     ]
 });
