@@ -28,7 +28,7 @@ Comprehensive support for **strings, C-strings, UTF-16 wide strings, byte arrays
 ## Quick Start
 ```toml
 [dependencies]
-obfstr2 = "0.6"
+obfstr2 = "0.8"
 ```
 
 All obfuscation macros use numeric suffixes to indicate strength tiers: `1` (low latency), `2` (recommended balanced), and `3` (high-strength anti-reverse-engineering); custom [`*_user!`](#custom-tier-_user) and dynamic-key [`*_key!`](#dynamic-key-tier-_key) tiers are also available.
@@ -259,7 +259,7 @@ fn main() {
 | `force_stack`             |   ❌    | Forces the main container of all container macros onto the stack (compile error if exceeding `STACK_BUDGET`); mutually exclusive with `force_heap`. |
 | `budget-1k` ~ `budget-8m` |   ❌    | Stack budget ceiling control: `1k`, `4k` (default), `16k`, `64k`, `256k`, `512k`, `1m`, `4m`, `8m` (takes the maximum if multiple are selected).    |
 
-> **Pure-Stack Bare-Metal Mode (no `alloc`, no inline asm):** `obfstr2 = { version = "0.6", default-features = false }`
+> **Pure-Stack Bare-Metal Mode (no `alloc`, no inline asm):** `obfstr2 = { version = "0.8", default-features = false }`
 >
 > *Note: `force_heap` and `force_stack` are mutually exclusive; do not run tests with `--all-features` directly (see [Contributing & Development](#contributing--development)).*
 

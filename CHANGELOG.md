@@ -12,11 +12,20 @@
 
 ## [Unreleased]
 
+---
+
+## [0.8.0] - 2026-12-13
+
+### Added
+- 根 crate 新增 `opaque` 模块重导出，便于下游直接复用不透明谓词、掩码令牌与抗优化分发
+- `*_user!` 新增 `opaque_level` 配置（`fast` / `medium` / `heavy` / `mix`），用于选择完整性检查使用的不透明谓词层级；预设档位默认均为 `fast`，`mix` 复刻上游 4:2:1 权重
+- CI 新增 `Heavy Tests` 工作流（`.github/workflows/heavy-tests.yml`）：push 到 `main` 时按提交信息标签（`[run storages_latency]` / `[run cryptos_latency]` / `[run cryptos_security]` / `[run perf_report_release]` / `[run angr_and_rust_deobf]`）运行对应 `#[ignore]` 套件，每周一 03:00 UTC 全量定期运行，并支持 `workflow_dispatch` 手动选择；Python 依赖由 `ci/heavy-requirements.txt` 锁定（`angr==10.0.8`、`rust-deobf==0.2.0`）
+
 ### Changed
 - 依赖升级：`lib-unknown` 由 `0.7.0` 升级至 `0.8.0`
 - 完整性自擦除判定接入 `lib-unknown/opaque`：随机选择 fast 层高级谓词（MBA / Fibonacci GCD / 奇平方 / Pell），将真实比较结果注入谓词的运行时取反参数，再经 `verify` 校验与 `cfg_if!` 抗优化分发；保留原有 `ghost_state` / 明文指针绑定的数据相关性，错误密钥与解密链篡改仍会触发擦除
-- 根 crate 新增 `opaque` 模块重导出，便于下游直接复用不透明谓词、掩码令牌与抗优化分发
-- `*_user!` 新增 `opaque_level` 配置（`fast` / `medium` / `heavy` / `mix`），用于选择完整性检查使用的不透明谓词层级；预设档位默认均为 `fast`，`mix` 复刻上游 4:2:1 权重
+- 依据 Heavy Tests 在 CI runner 上的校准报告更新 `CRYPTOS` / `STORAGES` 的 latency 与 security 数值，并同步双语 README 的性能基准表
+- 放宽重型测试的构建/运行超时（perf 单次构建 300s→1200s、校准测试初始化 10/15/20s→300s、angr/rust-deobf guest 构建 18s→180s），避免在 CI 4 核 runner 上误杀；`#[ignore]` 理由文案同步为实测耗时
 
 ---
 
@@ -242,7 +251,8 @@
 - 引入现代对称密码学设计要素（SPN、动态 S 盒 / P 盒、ARX、雪崩效应）以对抗 `angr` 等符号执行工具
 - 字符串 / 字节 / CStr 容器在离开作用域时执行 Volatile 擦除
 
-[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/AlbusPhos/obfstr2/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/AlbusPhos/obfstr2/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/AlbusPhos/obfstr2/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/AlbusPhos/obfstr2/compare/v0.5.3...v0.6.0

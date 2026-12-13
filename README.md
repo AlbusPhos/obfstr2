@@ -29,7 +29,7 @@
 ## 快速开始
 ```toml
 [dependencies]
-obfstr2 = "0.6"
+obfstr2 = "0.8"
 ```
 所有混淆宏均以数字后缀区分强度档位：`1`（低延迟）、`2`（推荐均衡）、`3`（高强度抗逆向）；另有 [`*_user!`](#自定义强度档-_user) 自定义档与 [`*_key!`](#动态密钥档-_key) 动态密钥档。
 
@@ -249,7 +249,7 @@ fn main() {
 | `force_stack`             |  ❌  | 强制各容器宏的主容器走栈（超 `STACK_BUDGET` 编译期报错）；与 `force_heap` 互斥。                                      |
 | `budget-1k` ~ `budget-8m` |  ❌  | 栈预算上限控制：可选 `1k`, `4k`（默认）, `16k`, `64k`, `256k`, `512k`, `1m`, `4m`, `8m`（多选时取最大档）。           |
 
-> **纯栈裸机模式（无 `alloc`、无花指令）：** `obfstr2 = { version = "0.6", default-features = false }`
+> **纯栈裸机模式（无 `alloc`、无花指令）：** `obfstr2 = { version = "0.8", default-features = false }`
 >
 > *注意：`force_heap` 与 `force_stack` 互斥，测试时请勿直接使用 `--all-features`（参见[贡献与开发验证](#贡献与开发验证)）。*
 
