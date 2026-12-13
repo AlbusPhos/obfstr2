@@ -14,6 +14,13 @@
 
 ---
 
+## [0.8.1] - 2026-12-13
+
+### Fixed
+- 兼容 `lib-unknown` / `lib-unknown-opaque` 0.8.1：依赖由 `0.8.0` 升级至 `0.8.1`；上游 `verify` 返回类型由 `Result<bool>` 改为 `Result<(bool, (u8, u8))>`，宏生成代码的完整性擦除判定同步改为 `Ok((true, ..))` 模式。0.8.0 在新解析下会拉到 0.8.1 而生成代码不兼容，本修复恢复 fresh resolve 的可用性
+
+---
+
 ## [0.8.0] - 2026-12-13
 
 ### Added
@@ -251,7 +258,8 @@
 - 引入现代对称密码学设计要素（SPN、动态 S 盒 / P 盒、ARX、雪崩效应）以对抗 `angr` 等符号执行工具
 - 字符串 / 字节 / CStr 容器在离开作用域时执行 Volatile 擦除
 
-[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/AlbusPhos/obfstr2/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/AlbusPhos/obfstr2/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/AlbusPhos/obfstr2/compare/v0.6.0...v0.6.1

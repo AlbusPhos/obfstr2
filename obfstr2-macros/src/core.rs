@@ -749,7 +749,7 @@ fn gen_integrity_decision(
             ::core::hint::black_box(#ghost_ident) ^ _lhs ^ _rhs,
             #n_arg,
         );
-        let _trusted = matches!(::obfstr2::opaque::verify(_token), Ok(true));
+        let _trusted = matches!(::obfstr2::opaque::verify(_token), Ok((true, ..)));
         let _buf_ref = &mut #final_ident;
         ::obfstr2::opaque::cfg_if!(
             _trusted,

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["obfstr2-macros"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 rust-version = "1.92"
 authors = ["AlbusPhos <owo.zzz@proton.me>"]
@@ -12,8 +12,8 @@ repository = "https://github.com/AlbusPhos/obfstr2"
 homepage = "https://deepwiki.com/AlbusPhos/obfstr2"
 
 [workspace.dependencies]
-obfstr2-macros = { version = "=0.8.0", path = "obfstr2-macros" }
-lib-unknown = { version = "0.8.0", default-features = false }
+obfstr2-macros = { version = "=0.8.1", path = "obfstr2-macros" }
+lib-unknown = { version = "0.8.1", default-features = false }
 
 [package]
 name = "obfstr2"
@@ -65,7 +65,7 @@ force_heap = ["alloc", "obfstr2-macros/force_heap"]
 force_stack = ["obfstr2-macros/force_stack"]
 
 [dev-dependencies]
-lib-unknown = { version = "0.8.0", features = ["compiletest"] }
+lib-unknown = { version = "0.8.1", features = ["compiletest"] }
 
 [profile.release]
 strip = "symbols"

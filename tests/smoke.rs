@@ -997,14 +997,14 @@ fn test_lib_unknown() {
     // `opaque` 再导出：恒真/恒假谓词令牌、掩码校验与抗优化分发均可用。
     assert!(matches!(
         obfstr2::opaque::verify(obfstr2::opaque::opaque_true_fast!(0x5EED)),
-        Ok(true)
+        Ok((true, ..))
     ));
     assert!(matches!(
         obfstr2::opaque::verify(obfstr2::opaque::opaque_false_fast!(0x5EED)),
-        Ok(false)
+        Ok((false, ..))
     ));
     let token = obfstr2::opaque::mask(0xDEAD_BEEF, true);
-    assert!(matches!(obfstr2::opaque::verify(token), Ok(true)));
+    assert!(matches!(obfstr2::opaque::verify(token), Ok((true, ..))));
     assert_eq!(obfstr2::opaque::cfg_if!(true, { 1u8 }, { 2u8 }), 1);
 }
 
@@ -1083,7 +1083,7 @@ fn opaque_predicates_encode_integrity_bool() {
                 let n = if base_true { !keep } else { keep };
                 let token = predicate(x, n);
                 assert_eq!(
-                    matches!(obfstr2::opaque::verify(token), Ok(true)),
+                    matches!(obfstr2::opaque::verify(token), Ok((true, ..))),
                     keep,
                     "{name}: x={x:#x}, keep={keep}"
                 );
