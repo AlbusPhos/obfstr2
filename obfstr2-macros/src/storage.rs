@@ -237,6 +237,138 @@ fn hb2_storage_text(data: &[u8]) -> (String, [u8; 2]) {
     (result_str, table)
 }
 
+/// 立即数函数存储支持的最大密文块字节数。
+const TEXT_IMM_MAX_BYTES: usize = 4096;
+
+/// 随机选择立即数宽度（字节，对应 u8~u64 位宽）：加权偏向 8/4/2 字节以控制代码膨胀。
+fn text_imm_pick_width() -> usize {
+    match random_range(0..100u8) {
+        0..=39 => 8,
+        40..=64 => 4,
+        65..=79 => 2,
+        _ => random_range(1..=8u8) as usize,
+    }
+}
+
+/// 把一组立即数调用节点折叠为 2..=6 叉的直接调用树，返回根节点。
+///
+/// 与 `core.rs::fold_chunk_nodes` 相同，折叠函数参数与根作用域变量同名，
+/// 因此叶子节点语句可以同时在根作用域和任意层级折叠函数体中复用。
+fn text_imm_fold_nodes(
+    mut nodes: Vec<TokenStream2>,
+    tag: u32,
+    ident: &Ident2,
+    family: &TokenStream2,
+    size: usize,
+    defs: &mut Vec<TokenStream2>,
+) -> Vec<TokenStream2> {
+    const TEXT_IMM_FOLD_MIN: usize = 2;
+    const TEXT_IMM_FOLD_MAX: usize = 6;
+
+    let mut depth = 0usize;
+    while nodes.len() > TEXT_IMM_FOLD_MAX {
+        let mut next = Vec::with_capacity(nodes.len() / 2 + 1);
+        let mut groups = nodes.into_iter();
+        let mut idx = 0usize;
+
+        loop {
+            let cap = random_range(TEXT_IMM_FOLD_MIN..=TEXT_IMM_FOLD_MAX);
+            let group: Vec<TokenStream2> = groups.by_ref().take(cap).collect();
+            match group.len() {
+                0 => break,
+                1 => next.extend(group),
+                _ => {
+                    let fold_fn = format_ident!("__imm_fold_{tag}_{depth}_{idx}");
+                    defs.push(quote! {
+                        #[inline(never)]
+                        #[allow(unused_mut, clippy::all)]
+                        fn #fold_fn(#ident: &mut #family::<#size>) {
+                            #(#group)*
+                        }
+                    });
+                    next.push(quote! {
+                        #[allow(function_casts_as_integer)]
+                        let _ = ::core::hint::black_box(#fold_fn) as usize;
+                        #fold_fn(::core::hint::black_box(&mut *#ident));
+                    });
+                    idx += 1;
+                }
+            }
+        }
+        nodes = next;
+        depth += 1;
+    }
+    nodes
+}
+
+/// 立即数函数存储策略：
+fn text_imm_ast(ident: &Ident2, family: &TokenStream2, data: &[u8]) -> TokenStream2 {
+    let size = data.len();
+    let tag = random::<u32>();
+    let mut leaf_defs: Vec<TokenStream2> = Vec::new();
+    let mut nodes: Vec<TokenStream2> = Vec::new();
+    let mut off = 0usize;
+    let mut idx = 0usize;
+
+    while off < size {
+        let remaining = size - off;
+        let len = text_imm_pick_width().min(remaining);
+
+        let mut buf = [0u8; 8];
+        fill_bytes(&mut buf);
+        buf[..len].copy_from_slice(&data[off..off + len]);
+        let val = Literal2::u64_suffixed(u64::from_le_bytes(buf));
+
+        let fname = format_ident!("__imm_{tag}_{idx}");
+        let writes = (0..len).map(|byte_idx| {
+            let shift = (byte_idx * 8) as u32;
+            quote! { out[#byte_idx] = (v >> #shift) as u8; }
+        });
+        leaf_defs.push(quote! {
+            #[inline(never)]
+            #[allow(clippy::all)]
+            fn #fname(out: &mut [u8; #len]) {
+                let v: u64 = ::core::hint::black_box(#val);
+                #(#writes)*
+            }
+        });
+
+        nodes.push(quote! {
+            {
+                #[allow(function_casts_as_integer)]
+                let _ = ::core::hint::black_box(#fname) as usize;
+                let __imm_base = #ident.as_mut_byte_slice().as_mut_ptr();
+                let __imm_slot: &mut [u8; #len] = unsafe {
+                    &mut *(__imm_base.add(#off) as *mut [u8; #len])
+                };
+                #fname(::core::hint::black_box(__imm_slot));
+            }
+        });
+
+        off += len;
+        idx += 1;
+    }
+
+    // 固定偏移写入使调用顺序与语义无关，生成期直接打乱叶子节点顺序。
+    shuffle(&mut nodes);
+
+    let mut defs = leaf_defs;
+    let roots = text_imm_fold_nodes(nodes, tag, ident, family, size, &mut defs);
+
+    quote! {
+        #(#defs)*
+        let mut #ident = unsafe {
+            #family::<#size>::new_zeroed(#size).unwrap_unchecked()
+        };
+        {
+            // 内层作用域把根容器重绑定为 `&mut`，使叶子节点与折叠节点在
+            // 根作用域和任意折叠函数体中看到完全相同的 `#ident` 类型。
+            let #ident: &mut #family::<#size> = &mut #ident;
+            #(#roots)*
+        }
+    }
+}
+
 pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
     vec![
         // 原始字节切片策略
@@ -490,6 +622,13 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
             },
             support: |size| (128..=8192).contains(&size),
             latency: 51,
+        },
+        // 立即数函数存储：密文拆分为 u8~u64 立即数函数，仅以指令立即数形式存在于 .text
+        Storage {
+            name: "text_imm",
+            ast: text_imm_ast,
+            support: |size| (1..=TEXT_IMM_MAX_BYTES).contains(&size),
+            latency: 55,
         },
     ]
 });

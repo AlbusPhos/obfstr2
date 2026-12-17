@@ -21,6 +21,88 @@ struct StorageAggregatedStat {
     calibrated_score: f64,
 }
 
+/// 立即数函数存储：确定性验证各边界长度、折叠树与 Stack/Heap 容器还原。
+#[test]
+fn text_imm_storage_roundtrip() {
+    let storage = STORAGES
+        .iter()
+        .find(|s| s.name == "text_imm")
+        .unwrap_or_else(|| panic!("STORAGES 缺少 text_imm 条目"));
+
+    assert!(!(storage.support)(0), "空载荷应由 bytes 策略兜底");
+    assert!((storage.support)(1));
+    assert!((storage.support)(4096));
+    assert!(!(storage.support)(4097));
+
+    // 覆盖 1~8 字节各宽度、跨 2..=6 折叠组边界与 4096B 上限。
+    let sizes = [
+        1usize, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64, 127, 255, 512, 1024, 4096,
+    ];
+    let mut expected = Vec::with_capacity(sizes.len());
+    let mut code = String::from("fn main() {\n");
+
+    for (idx, &size) in sizes.iter().enumerate() {
+        let mut data = vec![0u8; size];
+        fill_bytes(&mut data);
+        let expected_hex: String = data.iter().map(|b| format!("{:02x}", b)).collect();
+        expected.push(expected_hex);
+
+        let ident = format_ident!("__d_{idx}");
+        let family = if idx % 2 == 0 {
+            quote!(::obfstr2::types::buffer::StackBytes)
+        } else {
+            quote!(::obfstr2::types::buffer::HeapBytes)
+        };
+        let ast = (storage.ast)(&ident, &family, &data).to_string();
+        let ident_name = ident.to_string();
+        code.push_str(&format!(
+            "{{ {ast} let __hex: String = {ident_name}.as_slice().iter().map(|b| format!(\"{{:02x}}\", b)).collect(); println!(\"__HEX_{idx}:{{}}\", __hex); }}\n"
+        ));
+    }
+    code.push_str("}\n");
+
+    let mut runner = Runner::new(&code, &obfstr2_dep(false));
+    runner.release(true);
+    let ret = runner.run(Some(Duration::from_secs(120)));
+    assert!(ret.ok, "text_imm 存储执行失败:\n{ret}");
+
+    for (idx, exp) in expected.iter().enumerate() {
+        let needle = format!("__HEX_{idx}:{exp}");
+        assert!(
+            ret.stdout.lines().any(|line| line.trim() == needle),
+            "text_imm 还原不匹配 (idx={idx}, len={}):\nstdout:\n{}",
+            sizes[idx],
+            ret.stdout
+        );
+    }
+}
+
+/// 立即数函数存储的代码生成属性：无静态数据对象、存在 `#[inline(never)]` 立即数函数与折叠树。
+#[test]
+fn text_imm_ast_has_no_static_data() {
+    let storage = STORAGES
+        .iter()
+        .find(|s| s.name == "text_imm")
+        .unwrap_or_else(|| panic!("STORAGES 缺少 text_imm 条目"));
+    let data = vec![0xA5u8; 128];
+    let ident = format_ident!("__buf");
+    let family = quote!(::obfstr2::types::buffer::StackBytes);
+    let ast = (storage.ast)(&ident, &family, &data).to_string();
+
+    assert!(!ast.contains("static"), "不得生成 static 数据对象: {ast}");
+    assert!(!ast.contains("&str"), "不得生成字符串常量: {ast}");
+    assert!(
+        ast.contains("inline (never)"),
+        "应立即数函数标注 inline(never): {ast}"
+    );
+    assert!(ast.contains("__imm_"), "应生成立即数函数: {ast}");
+    assert!(ast.contains("__imm_fold_"), "大块应生成多叉折叠函数: {ast}");
+    assert!(
+        ast.contains("new_zeroed"),
+        "应使用预置零容器按偏移写入: {ast}"
+    );
+}
+
 #[test]
 #[ignore = "需5到10分钟的STORAGES多维度压测与latency校准"]
 #[allow(clippy::needless_range_loop)]
