@@ -14,6 +14,14 @@
 
 ---
 
+## [0.8.2] - 2026-12-17
+
+### Changed
+- 依赖升级：`anti-disassembly` 由 `0.1.0` 升级至 `0.1.2`。新版新增 `aarch64` 反反汇编花指令支持（省略 `arch` 时自动生成 `x86` / `x86_64` / `aarch64` 三架构门控代码），扩充并重构生成器集合（新增 `opaque_rogue` / `opaque_math` / `nop_overlap` / `delayed_trap` / `ret_bridge` 等，移除无实际反反汇编效果的生成器），底层 `lib-unknown` 统一至 `0.8`，依赖图中重复的 `lib-unknown 0.4.2` 被移除
+- README 与特性文档同步反反汇编架构说明为 `x86` / `x86_64` / `aarch64`
+
+---
+
 ## [0.8.1] - 2026-12-13
 
 ### Fixed
@@ -258,7 +266,8 @@
 - 引入现代对称密码学设计要素（SPN、动态 S 盒 / P 盒、ARX、雪崩效应）以对抗 `angr` 等符号执行工具
 - 字符串 / 字节 / CStr 容器在离开作用域时执行 Volatile 擦除
 
-[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/AlbusPhos/obfstr2/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/AlbusPhos/obfstr2/compare/v0.6.1...v0.7.0

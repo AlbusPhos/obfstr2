@@ -3,7 +3,7 @@ resolver = "2"
 members = ["obfstr2-macros"]
 
 [workspace.package]
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 rust-version = "1.92"
 authors = ["AlbusPhos <owo.zzz@proton.me>"]
@@ -12,7 +12,7 @@ repository = "https://github.com/AlbusPhos/obfstr2"
 homepage = "https://deepwiki.com/AlbusPhos/obfstr2"
 
 [workspace.dependencies]
-obfstr2-macros = { version = "=0.8.1", path = "obfstr2-macros" }
+obfstr2-macros = { version = "=0.8.2", path = "obfstr2-macros" }
 lib-unknown = { version = "0.8.1", default-features = false }
 
 [package]
@@ -37,7 +37,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 obfstr2-macros = { workspace = true }
 lib-unknown = { workspace = true, features = ["crypto", "types", "encoding", "hash-core", "lock", "opaque"] }
-anti-disassembly = { version = "0.1.0", optional = true, features = ["red-zone-safety"] }
+anti-disassembly = { version = "0.1.2", optional = true, features = ["red-zone-safety"] }
 
 [features]
 default = [
