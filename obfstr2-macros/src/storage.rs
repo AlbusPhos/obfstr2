@@ -93,7 +93,7 @@ macro_rules! int_array_storage {
                 }
             },
             support: |size| (128..=4096).contains(&size),
-            latency: 14,
+            latency: 4,
         }
     };
 }
@@ -417,7 +417,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (8..=8192).contains(&size),
-            latency: 99,
+            latency: 57,
         },
         // MAC 地址隐写存储策略
         Storage {
@@ -531,7 +531,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (8..=512).contains(&size),
-            latency: 37,
+            latency: 40,
         },
         // PEM 格式拟真存储策略（单连续字符串 + 抗 LLVM DCE 优化）
         Storage {
@@ -621,14 +621,14 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (128..=8192).contains(&size),
-            latency: 51,
+            latency: 20,
         },
         // 立即数函数存储：密文拆分为 u8~u64 立即数函数，仅以指令立即数形式存在于 .text
         Storage {
             name: "text_imm",
             ast: text_imm_ast,
             support: |size| (1..=TEXT_IMM_MAX_BYTES).contains(&size),
-            latency: 55,
+            latency: 59,
         },
     ]
 });
