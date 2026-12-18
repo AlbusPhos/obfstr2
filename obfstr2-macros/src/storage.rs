@@ -78,7 +78,7 @@ macro_rules! int_array_storage {
                 }
             },
             support: |size| (128..=4096).contains(&size),
-            latency: 4,
+            latency: 7,
         }
     };
 }
@@ -783,7 +783,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |_| true,
-            latency: 1,
+            latency: 2,
         },
         int_array_storage!(U64, u64, u64_suffixed, 8, decode_u64_words),
         int_array_storage!(U128, u128, u128_suffixed, 16, decode_u128_words),
@@ -811,7 +811,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (8..=8192).contains(&size),
-            latency: 57,
+            latency: 51,
         },
         // MAC 地址隐写存储策略
         Storage {
@@ -839,7 +839,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (6..=386).contains(&size),
-            latency: 44,
+            latency: 33,
         },
         // UUID 隐写存储策略
         Storage {
@@ -882,7 +882,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (8..=512).contains(&size),
-            latency: 36,
+            latency: 29,
         },
         // IPv6 隐写存储策略
         Storage {
@@ -925,7 +925,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 }
             },
             support: |size| (8..=512).contains(&size),
-            latency: 40,
+            latency: 30,
         },
         // PEM 格式拟真存储策略（单连续字符串 + 抗 LLVM DCE 优化）
         Storage {
@@ -998,7 +998,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
             name: "html",
             ast: html_stego_ast,
             support: |size| (8..=HTML_STEG_MAX_BYTES).contains(&size),
-            latency: 45,
+            latency: 72,
         },
     ]
 });
