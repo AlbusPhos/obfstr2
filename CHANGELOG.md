@@ -12,6 +12,10 @@
 
 ## [Unreleased]
 
+---
+
+## [0.8.3] - 2026-12-18
+
 ### Added
 - 新增 `text_imm` 存储策略：将密文随机切分为 `u8`~`u64` 位宽立即数，每个立即数包装为 `#[inline(never)]` 函数并按固定偏移写入预置零容器；调用节点生成期洗牌后经 2~6 叉多级折叠树直接调用，不生成函数指针数组或静态数据对象，使密文仅以指令立即数形式存在于 `.text` 段（支持 1~4096B，加权偏向 8/4/2B 宽度，不限制单块函数数）
 - 新增 `html` 隐藏标签背景色隐写存储策略：从 `assets/html` 手写模板随机选取页面骨架，轻量解析模板收集合法行内插入点（跳过标签属性/注释/`script`/`style` 等 raw-text 与非法上下文），将密文按 4 字节编码为 8 位 CSS 十六进制背景色并包装为带 `data-idx` 索引标记的多态隐藏标签（`hidden` / `aria-hidden` / `display:none` / 定位/裁剪/透明等）；标签序列经洗牌后均匀分散插入模板任意合法位置，诱饵隐藏标签使用越界索引被运行期忽略；运行期扫描 `data-idx` 标记按索引直接写回对应偏移（支持 8~1024B）
@@ -23,6 +27,8 @@
 - 依据最新 Heavy Tests 的 `storages_latency` 校准报告回填 `STORAGES` latency：`bytes` 1→2、`U64` 4→7、`U128` 4→6、`e2612181` 57→51、`mac` 44→33、`uuid` 36→29、`ipv6` 40→30、`html` 45→72（`pem` 20、`text_imm` 59 保持不变）
 - 将加密表与存储表中的运行期 `quote!` 解密/解码逻辑抽取到门面隐藏模块 `obfstr2::__runtime_utils`（原地字节解密、容器级 AAC2612182/PKCS#7 解包、hex/int-array/PEM/E2612181/HTML 隐写解码及 `text_imm` 写入/取槽辅助），显著缩减宏展开 token 体积
 - 测试：新增 `tests/runtime_utils.rs`，覆盖各运行期辅助函数的确定性 roundtrip（含 SPN、AAC2612182、PKCS#7 与各存储解码器）
+- CI：`check` job 扩展为 `ubuntu-latest` / `windows-latest` / `macos-latest` 三平台矩阵（`fail-fast: false`，统一使用 `bash`），覆盖格式化、clippy、测试、特性幂集、示例与文档构建
+- 文档：README 核心亮点与对抗验证补充实现细节并链接 `tests/rust_deobf.rs`、`tests/angr.rs` 对抗回归测试
 
 ---
 
@@ -278,7 +284,8 @@
 - 引入现代对称密码学设计要素（SPN、动态 S 盒 / P 盒、ARX、雪崩效应）以对抗 `angr` 等符号执行工具
 - 字符串 / 字节 / CStr 容器在离开作用域时执行 Volatile 擦除
 
-[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/AlbusPhos/obfstr2/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/AlbusPhos/obfstr2/compare/v0.7.0...v0.8.0
