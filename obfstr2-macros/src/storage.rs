@@ -9,7 +9,7 @@
 use include_dir::{Dir, include_dir};
 
 use lib_unknown::encoding::base64::base64_encode_vec;
-use lib_unknown::encoding::hb2::hb2_encode_to_vec;
+use lib_unknown::encoding::e2612181::e2612181_encode_to_vec;
 use lib_unknown::rand::core::{choose, fill_bytes, random, random_range, shuffle};
 use proc_macro2::{
     Ident as Ident2, Literal as Literal2, Span as Span2, TokenStream as TokenStream2,
@@ -159,12 +159,12 @@ static TEXT_FILES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     texts
 });
 
-/// 把密文编码为 HB2 空白符号串，并随机插入伪特征字符串（约为编码数据的 10%）。
-fn hb2_storage_text(data: &[u8]) -> (String, [u8; 2]) {
+/// 把密文编码为 E2612181 空白符号串，并随机插入伪特征字符串（约为编码数据的 10%）。
+fn e2612181_storage_text(data: &[u8]) -> (String, [u8; 2]) {
     let mut table = if random() { *b"\0\n" } else { *b"\0 " };
     shuffle(&mut table);
 
-    let mut out = hb2_encode_to_vec(data, &table);
+    let mut out = e2612181_encode_to_vec(data, &table);
     let mut budget = (out.len() / 10).max(3);
 
     if !TEXT_FILES.is_empty() {
@@ -216,7 +216,7 @@ fn hb2_storage_text(data: &[u8]) -> (String, [u8; 2]) {
         }
     }
 
-    // 因为 HB2 的基础字符（\0, \n, ' '）和插入的 snippet 均是合法 UTF-8，且在字符边界插入，安全无损
+    // 因为 E2612181 的基础字符（\0, \n, ' '）和插入的 snippet 均是合法 UTF-8，且在字符边界插入，安全无损
     let result_str = String::from_utf8_lossy(&out).into_owned();
 
     (result_str, table)
@@ -787,13 +787,13 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
         },
         int_array_storage!(U64, u64, u64_suffixed, 8, decode_u64_words),
         int_array_storage!(U128, u128, u128_suffixed, 16, decode_u128_words),
-        // HB2 空白字符隐写：每个密文字节展开为 8 个 \0/\n 符号，随机夹入伪特征字符串（熵稀释专用）
+        // E2612181 空白字符隐写：每个密文字节展开为 8 个 \0/\n 符号，随机夹入伪特征字符串（熵稀释专用）
         Storage {
-            name: "hb2",
+            name: "e2612181",
             ast: |ident, family, data| {
                 let size = data.len();
 
-                let (text, table) = hb2_storage_text(data);
+                let (text, table) = e2612181_storage_text(data);
 
                 let encoded_literal = Literal2::string(&text);
                 let table_literal = Literal2::byte_string(&table);
@@ -802,7 +802,7 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                 quote! {
                     static #const_name: &str = #encoded_literal;
                     let mut #ident = unsafe { #family::<#size>::new_zeroed(#size).unwrap_unchecked() };
-                    let (_, _hb2_written) = ::obfstr2::encoding::hb2::hb2_decode(
+                    let (_, _hb2_written) = ::obfstr2::encoding::e2612181::e2612181_decode(
                         ::core::hint::black_box(#const_name.as_bytes()),
                         #ident.as_mut_byte_slice(),
                         #table_literal,

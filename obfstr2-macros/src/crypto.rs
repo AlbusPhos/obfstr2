@@ -8,7 +8,7 @@
 //!
 //! 威胁模型：并非传统的黑盒模型，而是白盒/终端攻击者模型。
 //! ChaCha20是经受广泛验证的密码学安全算法，但在字符串混淆中，如果逆向人员在 IDA F5 中看到了常数 "expand 32-byte k" 或识别出了标准的 ARX 四分之一轮特征，他甚至不需要理解内部细节，只需从汇编里提取出 key 和 nonce，在 IDAPython 里调用 ChaCha20.new(key, nonce).decrypt(ct)，30 秒就能批量解出全程序所有字符串。
-//! 相反，面对混合了浮点运算和动态盒变异的 mse，没有现成库可用，符号执行又会卡死，逆向人员只能痛苦地逐行抠伪代码或搭建 Unicorn 模拟执行环境。
+//! 相反，面对混合了浮点运算和动态盒变异的 AAC2612181，没有现成库可用，符号执行又会卡死，逆向人员只能痛苦地逐行抠伪代码或搭建 Unicorn 模拟执行环境。
 
 use proc_macro2::{Ident as Ident2, TokenStream as TokenStream2};
 use quote::{format_ident, quote};
@@ -164,18 +164,18 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
                 cognitive_load: 30,
             },
         },
-        // mse系列：MSE 是一种采用密文反馈（CFB-like）链接的自定义对称加密算法，结合动态置换盒（P-box）与动态替换盒（S-box）实现非线性混淆，并引入基于超越数（π、1/e）定点近似的非线性密钥派生函数。其工程实现高度融合了浮点跨域混淆，具备极强的代码防逆向与抗符号执行特性。
+        // aac2612181 系列：AAC2612181 是一种采用密文反馈（CFB-like）链接的自定义对称加密算法，结合动态置换盒（P-box）与动态替换盒（S-box）实现非线性混淆，并引入基于超越数（π、1/e）定点近似的非线性密钥派生函数。其工程实现高度融合了浮点跨域混淆，具备极强的代码防逆向与抗符号执行特性。
         Crypto {
             enc: |ctx, mut chunk| {
                 let (key, iv) = (ctx.key, ctx.iv);
-                let _ = lib_unknown::crypto::mse::mse_no_ps(&mut chunk, key, iv);
+                let _ = lib_unknown::crypto::aac2612181::aac2612181_no_ps(&mut chunk, key, iv);
                 ctx.out_size = chunk.len();
                 chunk
             },
             dec: |ctx, in_ident| {
                 let (key, iv) = (ctx.key_ident.clone(), ctx.iv);
                 let ast = quote! {
-                    let _ = ::obfstr2::crypto::mse::imse_no_ps(
+                    let _ = ::obfstr2::crypto::aac2612181::iaac2612181_no_ps(
                         #in_ident.as_mut_byte_slice(),
                         #key,
                         #iv,
@@ -184,7 +184,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
                 (ast, in_ident)
             },
 
-            name: "mse_no_ps",
+            name: "aac2612181_no_ps",
             support: |_len| true,
             security: 40,
             latency: 31,
@@ -197,14 +197,14 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
         Crypto {
             enc: |ctx, mut chunk| {
                 let (key, iv) = (ctx.key, ctx.iv);
-                let _ = lib_unknown::crypto::mse::mse_no_s(&mut chunk, key, iv);
+                let _ = lib_unknown::crypto::aac2612181::aac2612181_no_s(&mut chunk, key, iv);
                 ctx.out_size = chunk.len();
                 chunk
             },
             dec: |ctx, in_ident| {
                 let (key, iv) = (ctx.key_ident.clone(), ctx.iv);
                 let ast = quote! {
-                    let _ = ::obfstr2::crypto::mse::imse_no_s(
+                    let _ = ::obfstr2::crypto::aac2612181::iaac2612181_no_s(
                         #in_ident.as_mut_byte_slice(),
                         #key,
                         #iv,
@@ -212,11 +212,11 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
                 };
                 (ast, in_ident)
             },
-            name: "mse_no_s",
+            name: "aac2612181_no_s",
             support: |_len| true,
             security: 46,
             latency: 47,
-            // 在 mse_no_ps 基础上叠加每字节动态变异的双向 P-Box (DYB<8>::swap_by_val)，比特路由随历史状态演变
+            // 在 aac2612181_no_ps 基础上叠加每字节动态变异的双向 P-Box (DYB<8>::swap_by_val)，比特路由随历史状态演变
             metrics: CryptoMetrics {
                 attack_complexity: 86,
                 cognitive_load: 88,
@@ -225,14 +225,14 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
         Crypto {
             enc: |ctx, mut chunk| {
                 let (key, iv) = (ctx.key, ctx.iv);
-                let _ = lib_unknown::crypto::mse::mse(&mut chunk, key, iv);
+                let _ = lib_unknown::crypto::aac2612181::aac2612181(&mut chunk, key, iv);
                 ctx.out_size = chunk.len();
                 chunk
             },
             dec: |ctx, in_ident| {
                 let (key, iv) = (ctx.key_ident.clone(), ctx.iv);
                 let ast = quote! {
-                    let _ = ::obfstr2::crypto::mse::imse(
+                    let _ = ::obfstr2::crypto::aac2612181::iaac2612181(
                         #in_ident.as_mut_byte_slice(),
                         #key,
                         #iv,
@@ -240,7 +240,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
                 };
                 (ast, in_ident)
             },
-            name: "mse",
+            name: "aac2612181",
             support: |_len| true,
             security: 57,
             latency: 71,
@@ -250,14 +250,17 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
                 cognitive_load: 95,
             },
         },
-        // MSE2：64 字节分组、4 轮 ARX + 动态 S/P 盒、PKCS#7 填充的变长分组密码。
+        // AAC2612182：64 字节分组、4 轮 ARX + 动态 S/P 盒、PKCS#7 填充的变长分组密码。
         Crypto {
             enc: |ctx, chunk| {
                 let mut dest = vec![0u8; chunk.len() + 64];
-                let Ok(padded_len) =
-                    lib_unknown::crypto::mse2::mse2(&chunk, &mut dest, ctx.key, ctx.iv as u64)
-                else {
-                    unreachable!("mse2 encryption failed")
+                let Ok(padded_len) = lib_unknown::crypto::aac2612182::aac2612182(
+                    &chunk,
+                    &mut dest,
+                    ctx.key,
+                    ctx.iv as u64,
+                ) else {
+                    unreachable!("aac2612182 encryption failed")
                 };
                 dest.truncate(padded_len);
                 ctx.out_size = padded_len;
@@ -270,7 +273,7 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
                 let out_ident = format_ident!("__tmp_{}", ctx.ident_tag);
                 let ast = quote! {
                     let mut #out_ident: #path::<#pt> =
-                        ::obfstr2::__runtime_utils::mse2_decrypt(
+                        ::obfstr2::__runtime_utils::aac2612182_decrypt(
                             #in_ident,
                             #pt,
                             #key,
@@ -279,11 +282,11 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
                 };
                 (ast, out_ident)
             },
-            name: "mse2",
+            name: "aac2612182",
             support: |len| len > 0,
             security: 60,
             latency: 92,
-            // 64B 分组 + 4 轮 8-word ARX/动态盒；初始化摊销高，但分组级扩散与密钥扩展显著强于逐字节 mse
+            // 64B 分组 + 4 轮 8-word ARX/动态盒；初始化摊销高，但分组级扩散与密钥扩展显著强于逐字节 aac2612181
             metrics: CryptoMetrics {
                 attack_complexity: 95,
                 cognitive_load: 95,

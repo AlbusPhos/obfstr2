@@ -19,9 +19,10 @@
 - 测试：`obfstr2-macros` 新增 `text_imm` 存储的确定性 roundtrip（覆盖 1~4096B、Stack/Heap 容器与折叠树）及无静态数据对象生成属性断言
 
 ### Changed
-- 依据最新 Heavy Tests 的 `storages_latency` 校准报告回填 `STORAGES` latency：`bytes` 1→2、`U64` 4→7、`U128` 4→6、`hb2` 57→51、`mac` 44→33、`uuid` 36→29、`ipv6` 40→30、`html` 45→72（`pem` 20、`text_imm` 59 保持不变）
-- 将加密表与存储表中的运行期 `quote!` 解密/解码逻辑抽取到门面隐藏模块 `obfstr2::__runtime_utils`（原地字节解密、容器级 MSE2/PKCS#7 解包、hex/int-array/PEM/HB2/HTML 隐写解码及 `text_imm` 写入/取槽辅助），显著缩减宏展开 token 体积
-- 测试：新增 `tests/runtime_utils.rs`，覆盖各运行期辅助函数的确定性 roundtrip（含 SPN、MSE2、PKCS#7 与各存储解码器）
+- 依赖升级：`lib-unknown` 0.8.1→0.9.0；同步上游日期编号重命名（`crypto::mse`→`aac2612181`、`crypto::mse2`→`aac2612182`、`encoding::hb2`→`e2612181`、`LightHasher`→`Hasher2612181`，Feature `encoding-hb2`→`encoding-e2612181`）；上游固定宽度哈希写入同步修复 32 位/大端目标上编译期与运行期 `ghost_state` 不一致导致的 wasm 解密错误
+- 依据最新 Heavy Tests 的 `storages_latency` 校准报告回填 `STORAGES` latency：`bytes` 1→2、`U64` 4→7、`U128` 4→6、`e2612181` 57→51、`mac` 44→33、`uuid` 36→29、`ipv6` 40→30、`html` 45→72（`pem` 20、`text_imm` 59 保持不变）
+- 将加密表与存储表中的运行期 `quote!` 解密/解码逻辑抽取到门面隐藏模块 `obfstr2::__runtime_utils`（原地字节解密、容器级 AAC2612182/PKCS#7 解包、hex/int-array/PEM/E2612181/HTML 隐写解码及 `text_imm` 写入/取槽辅助），显著缩减宏展开 token 体积
+- 测试：新增 `tests/runtime_utils.rs`，覆盖各运行期辅助函数的确定性 roundtrip（含 SPN、AAC2612182、PKCS#7 与各存储解码器）
 
 ---
 

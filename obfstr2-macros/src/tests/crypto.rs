@@ -21,18 +21,18 @@ use std::time::{Duration, Instant};
 
 #[test]
 #[allow(clippy::expect_used)]
-fn mse2_primitive_roundtrip() {
-    use lib_unknown::crypto::mse2::{imse2, mse2};
+fn aac2612182_primitive_roundtrip() {
+    use lib_unknown::crypto::aac2612182::{aac2612182, iaac2612182};
     let key = 0xDEAD_BEEF_CAFE_BABE_u64;
     for len in [1usize, 8, 15, 16, 63, 64, 65, 255] {
         let mut plaintext = vec![0u8; len];
         fill_bytes(plaintext.as_mut());
         let mut ciphertext = vec![0u8; len + 64];
-        let ct_len = mse2(&plaintext, &mut ciphertext, key, 0x1122_3344)
-            .expect("mse2 encryption should succeed");
+        let ct_len = aac2612182(&plaintext, &mut ciphertext, key, 0x1122_3344)
+            .expect("aac2612182 encryption should succeed");
         let mut decrypted = vec![0u8; len];
-        let pt_len = imse2(&ciphertext[..ct_len], &mut decrypted, key, 0x1122_3344)
-            .expect("mse2 decryption should succeed");
+        let pt_len = iaac2612182(&ciphertext[..ct_len], &mut decrypted, key, 0x1122_3344)
+            .expect("aac2612182 decryption should succeed");
         assert_eq!(pt_len, len);
         assert_eq!(decrypted, plaintext);
     }

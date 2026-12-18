@@ -20,11 +20,11 @@ proc-macro = true
 syn = { version = "3", features = ["full", "derive", "visit-mut"] }
 quote = "1.0"
 proc-macro2 = "1.0"
-lib-unknown = { workspace = true, features = ["rand", "crypto", "alloc", "encoding-base64", "encoding-hb2", "hash-core"] }
+lib-unknown = { workspace = true, features = ["rand", "crypto", "alloc", "encoding-base64", "encoding-e2612181", "hash-core"] }
 include_dir = "0.7.4"
 
 [dev-dependencies]
-lib-unknown = { workspace = true, features = ["rand", "crypto", "compiletest", "encoding-base64", "encoding-hb2"] }
+lib-unknown = { workspace = true, features = ["rand", "crypto", "compiletest", "encoding-base64", "encoding-e2612181"] }
 
 [features]
 default = []

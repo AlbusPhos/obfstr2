@@ -11,7 +11,7 @@ use crate::crypto::{Crypto, LayerCtx};
 use crate::parse::KeyPair;
 use crate::storage::{STORAGES, Storage};
 use lib_unknown::crypto::core::inv_mul::inv_mul64;
-use lib_unknown::hash::LightHasher;
+use lib_unknown::hash::Hasher2612181;
 use lib_unknown::rand::core::{random, random_bool, random_range, shuffle};
 use proc_macro2::{Ident as Ident2, TokenStream as TokenStream2};
 use quote::{format_ident, quote};
@@ -1068,9 +1068,9 @@ pub(crate) fn build_obfuscated_bytes(
     let mut chunk_inline_count: u32 = 0;
 
     // 编译期镜像追踪运行期的 ghost_state 与主容器末尾（最多 16 字节）
-    // 若配置了动态密钥，编译期将 build_key 的 LightHasher 哈希混入初始 sim_ghost
+    // 若配置了动态密钥，编译期将 build_key 的 Hasher2612181 哈希混入初始 sim_ghost
     let mut sim_ghost: u64 = match &key_pair {
-        Some(kp) => ghost_init ^ LightHasher::hash(kp.build_key.as_slice()),
+        Some(kp) => ghost_init ^ Hasher2612181::hash(kp.build_key.as_slice()),
         None => ghost_init,
     };
     let mut sim_tail: Vec<u8> = Vec::with_capacity(32);
@@ -1237,7 +1237,7 @@ pub(crate) fn build_obfuscated_bytes(
         node_stmt.extend(quote! {
             let _slice = #bytes.as_slice();
             let _tail = &_slice[_slice.len().saturating_sub(16)..];
-            #ghost_state ^= ::obfstr2::hash::LightHasher::hash(_tail);
+            #ghost_state ^= ::obfstr2::hash::Hasher2612181::hash(_tail);
         });
         chunk_nodes.push(ChunkNode { stmt: node_stmt });
 
@@ -1251,7 +1251,7 @@ pub(crate) fn build_obfuscated_bytes(
                 sim_tail.drain(..drain_len);
             }
         }
-        sim_ghost ^= LightHasher::hash(sim_tail.as_slice());
+        sim_ghost ^= Hasher2612181::hash(sim_tail.as_slice());
     }
 
     let roots = fold_chunk_nodes(
@@ -1283,7 +1283,7 @@ pub(crate) fn build_obfuscated_bytes(
                 let #run_key_ident: &[u8] = #run_key_expr;
                 #[allow(unused_mut)]
                 let mut #ghost_state: u64 = #ghost_init
-                    ^ ::obfstr2::hash::LightHasher::hash(::core::hint::black_box(#run_key_ident));
+                    ^ ::obfstr2::hash::Hasher2612181::hash(::core::hint::black_box(#run_key_ident));
             }
         }
         None => quote! {

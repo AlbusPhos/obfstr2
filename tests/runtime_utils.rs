@@ -8,7 +8,7 @@
 
 use obfstr2::__runtime_utils::*;
 use obfstr2::crypto::core::{boxs, mix::mix64, padding::pkcs7_pad, rotate, shuffle_with, xor};
-use obfstr2::encoding::{base64, hb2};
+use obfstr2::encoding::{base64, e2612181};
 use obfstr2::types::buffer::StackBytes;
 
 fn sample_data() -> Vec<u8> {
@@ -156,13 +156,13 @@ fn container_crypto_helpers_roundtrip() {
     let out: StackBytes<15> = pkcs7_16_unpad(enc, plain.len());
     assert_eq!(out.as_slice(), plain, "pkcs7_16");
 
-    // mse2
+    // aac2612182
     let mut ct_buf = vec![0u8; plain.len() + 64];
-    let ct_len =
-        obfstr2::crypto::mse2::mse2(plain, &mut ct_buf, key, iv as u64).expect("mse2 encrypt");
-    let enc = StackBytes::<64>::try_from(&ct_buf[..ct_len]).expect("mse2 enc container");
-    let out: StackBytes<15> = mse2_decrypt(enc, plain.len(), key, iv);
-    assert_eq!(out.as_slice(), plain, "mse2");
+    let ct_len = obfstr2::crypto::aac2612182::aac2612182(plain, &mut ct_buf, key, iv as u64)
+        .expect("aac2612182 encrypt");
+    let enc = StackBytes::<64>::try_from(&ct_buf[..ct_len]).expect("aac2612182 enc container");
+    let out: StackBytes<15> = aac2612182_decrypt(enc, plain.len(), key, iv);
+    assert_eq!(out.as_slice(), plain, "aac2612182");
 }
 
 #[test]
@@ -209,15 +209,15 @@ fn storage_decoders_roundtrip() {
     decode_u128_words(&mut out, &words128);
     assert_eq!(out, data, "u128 words");
 
-    // hb2
+    // e2612181
     let table = *b"\0\n";
     let mut hb2_encoded = vec![0u8; data.len() * 8];
-    let (_, written) = hb2::hb2_encode(&data, &mut hb2_encoded, &table);
+    let (_, written) = e2612181::e2612181_encode(&data, &mut hb2_encoded, &table);
     assert_eq!(written, data.len() * 8);
     let mut out = vec![0u8; data.len()];
-    let (_, written) = hb2::hb2_decode(&hb2_encoded, &mut out, &table);
+    let (_, written) = e2612181::e2612181_decode(&hb2_encoded, &mut out, &table);
     let _ = std::hint::black_box(written);
-    assert_eq!(out, data, "hb2");
+    assert_eq!(out, data, "e2612181");
 
     // pem
     let mut b64 = vec![0u8; base64::base64_encode_len(data.len(), false)];

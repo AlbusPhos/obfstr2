@@ -433,7 +433,7 @@ fn main() {{
             .map(|s| s.med_size)
             .fold(f64::NEG_INFINITY, f64::max);
 
-        // 使用对数尺度平滑解码耗时的巨大差异 (例如 bytes 对比 hb2/pem)
+        // 使用对数尺度平滑解码耗时的巨大差异 (例如 bytes 对比 e2612181/pem)
         let min_run_log = valid_stats
             .iter()
             .map(|s| (s.med_run + 1.0).ln())

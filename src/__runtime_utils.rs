@@ -141,8 +141,8 @@ pub fn spn_2r_dec(buf: &mut [u8], key: u64) {
     }
 }
 
-/// MSE2 解密并返回容量为 `out_len` 的新容器；输入容器在函数返回前被消费并触发清零。
-pub fn mse2_decrypt<BOut: Buffer<u8>, BIn: Buffer<u8>>(
+/// AAC2612182 解密并返回容量为 `out_len` 的新容器；输入容器在函数返回前被消费并触发清零。
+pub fn aac2612182_decrypt<BOut: Buffer<u8>, BIn: Buffer<u8>>(
     enc: BIn,
     out_len: usize,
     key: u64,
@@ -150,8 +150,12 @@ pub fn mse2_decrypt<BOut: Buffer<u8>, BIn: Buffer<u8>>(
 ) -> BOut {
     // SAFETY: 生成代码以 `BOut = 目标容器::<out_len>` 调用。
     let mut out = unsafe { BOut::new_zeroed(out_len).unwrap_unchecked() };
-    let _ =
-        crate::crypto::mse2::imse2(enc.as_byte_slice(), out.as_mut_byte_slice(), key, iv as u64);
+    let _ = crate::crypto::aac2612182::iaac2612182(
+        enc.as_byte_slice(),
+        out.as_mut_byte_slice(),
+        key,
+        iv as u64,
+    );
     drop(enc);
     out
 }
