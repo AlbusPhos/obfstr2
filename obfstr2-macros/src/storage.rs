@@ -41,26 +41,16 @@ fn hex_str_decode(
 ) -> TokenStream2 {
     quote! {
         let mut #ident = unsafe { #family::<#size>::new_zeroed(#size).unwrap_unchecked() };
-        {
-            let mut _written = 0usize;
-            // 直接解码到目标容器的字节视图：省掉 scratch 容器与其拷贝 / 擦除。
-            for &s in ::core::hint::black_box(#const_name) {
-                if _written >= #size { break; }
-                let _rem = #size - _written;
-                let _take = if _rem < 16 { _rem } else { 16 };
-                let (_, _n) = ::obfstr2::encoding::hex::hex_decode(
-                    ::core::hint::black_box(s.as_bytes()),
-                    &mut #ident.as_mut_byte_slice()[_written.._written + _take],
-                );
-                _written += _n;
-            }
-        }
+        ::obfstr2::__runtime_utils::decode_hex_lines(
+            #ident.as_mut_byte_slice(),
+            #const_name,
+        );
     }
 }
 
 /// 整型数组存储策略生成宏（U64/U128 共用）。
 macro_rules! int_array_storage {
-    ($tag:ident, $ty:ty, $suffixed:ident, $width:expr) => {
+    ($tag:ident, $ty:ty, $suffixed:ident, $width:expr, $decode:ident) => {
         Storage {
             name: stringify!($tag),
             ast: |ident, family, data| {
@@ -80,16 +70,11 @@ macro_rules! int_array_storage {
                 );
                 quote! {
                     static #const_name: &[$ty] = &[#(#ints),*];
-                    let mut #ident = #family::<#size>::new();
-                    let mut _current_len = 0usize;
-                    for &val in ::core::hint::black_box(#const_name) {
-                        if _current_len >= #size { break; }
-                        let b = ::core::hint::black_box(val).to_le_bytes();
-                        let remaining = #size - _current_len;
-                        let copy_len = if remaining > $width { $width } else { remaining };
-                        unsafe { #ident.extend_from_slice(&b[..copy_len]).unwrap_unchecked(); }
-                        _current_len += copy_len;
-                    }
+                    let mut #ident = unsafe { #family::<#size>::new_zeroed(#size).unwrap_unchecked() };
+                    ::obfstr2::__runtime_utils::$decode(
+                        #ident.as_mut_byte_slice(),
+                        #const_name,
+                    );
                 }
             },
             support: |size| (128..=4096).contains(&size),
@@ -320,16 +305,12 @@ fn text_imm_ast(ident: &Ident2, family: &TokenStream2, data: &[u8]) -> TokenStre
         let val = Literal2::u64_suffixed(u64::from_le_bytes(buf));
 
         let fname = format_ident!("__imm_{tag}_{idx}");
-        let writes = (0..len).map(|byte_idx| {
-            let shift = (byte_idx * 8) as u32;
-            quote! { out[#byte_idx] = (v >> #shift) as u8; }
-        });
         leaf_defs.push(quote! {
             #[inline(never)]
             #[allow(clippy::all)]
             fn #fname(out: &mut [u8; #len]) {
                 let v: u64 = ::core::hint::black_box(#val);
-                #(#writes)*
+                ::obfstr2::__runtime_utils::write_le_const(out, v);
             }
         });
 
@@ -369,6 +350,419 @@ fn text_imm_ast(ident: &Ident2, family: &TokenStream2, data: &[u8]) -> TokenStre
     }
 }
 
+/// HTML 隐藏标签背景色隐写支持的最大密文块字节数。
+const HTML_STEG_MAX_BYTES: usize = 1024;
+/// 隐藏标签上的索引属性标记前缀（始终使用双引号）。
+const HTML_INDEX_MARKER: &str = "data-idx=\"";
+/// 诱饵隐藏标签使用的起始索引，保证乘 4 后超过支持的最大容器大小。
+const HTML_DECOY_INDEX_MIN: u32 = (HTML_STEG_MAX_BYTES / 4 + 1) as u32;
+/// 模板目录为空或缺失时的兜底页面。
+const HTML_FALLBACK_TEMPLATE: &str = concat!(
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+    "<title>App</title></head><body><div id=\"app\"></div></body></html>"
+);
+/// 仅使用可出现在 phrasing content 中的行内标签，便于插入模板的任意合法内联位置。
+const HTML_TAG_NAMES: &[&str] = &[
+    "span", "i", "b", "em", "small", "code", "s", "u", "mark", "abbr",
+];
+const HTML_HIDE_STYLES: &[&str] = &[
+    "display:none;background-color:{c}",
+    "display:none;background:{c}",
+    "visibility:hidden;background-color:{c}",
+    "position:absolute;left:-9999px;top:-9999px;background:{c}",
+    "width:0;height:0;overflow:hidden;background-color:{c}",
+    "opacity:0;pointer-events:none;background:{c}",
+    "clip-path:inset(50%);background-color:{c}",
+    "position:fixed;left:-100vw;top:-100vw;background:{c}",
+];
+
+pub(crate) static HTML_TEMPLATES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut templates = Vec::new();
+    if let Some(html_dir) = ASSETS.get_dir("html") {
+        for entry in html_dir.entries() {
+            if let include_dir::DirEntry::File(file) = entry
+                && file.path().extension().and_then(|ext| ext.to_str()) == Some("html")
+                && let Some(contents) = file.contents_utf8()
+            {
+                templates.push(contents);
+            }
+        }
+    }
+    templates
+});
+
+fn html_ascii_lower(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| (*byte as char).to_ascii_lowercase())
+        .collect()
+}
+
+/// 找到标签结束 `>` 之后的位置，扫描时跳过引号内的 `>`。
+fn html_find_tag_end(bytes: &[u8], mut i: usize) -> usize {
+    let mut quote = 0u8;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b'>' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn html_find_comment_end(bytes: &[u8], from: usize) -> usize {
+    bytes[from..]
+        .windows(3)
+        .position(|window| window == b"-->")
+        .map_or(bytes.len(), |pos| from + pos + 3)
+}
+
+/// 跳过 raw-text 元素内部内容，返回结束标签 `>` 之后的位置。
+fn html_find_raw_text_end(bytes: &[u8], from: usize, tag: &str) -> usize {
+    let needle = format!("</{tag}");
+    let needle = needle.as_bytes();
+    let mut i = from;
+    while i + needle.len() <= bytes.len() {
+        if bytes[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            return html_find_tag_end(bytes, i + needle.len());
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// 当前栈顶元素上下文是否允许插入行内 phrasing 元素。
+fn html_context_allows_inline(top: Option<&str>) -> bool {
+    matches!(
+        top,
+        Some(
+            "body"
+                | "div"
+                | "main"
+                | "section"
+                | "article"
+                | "header"
+                | "footer"
+                | "nav"
+                | "aside"
+                | "form"
+                | "fieldset"
+                | "p"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "span"
+                | "label"
+                | "button"
+                | "li"
+                | "td"
+                | "th"
+                | "blockquote"
+                | "legend"
+                | "figcaption"
+                | "strong"
+                | "em"
+                | "small"
+                | "code"
+                | "a"
+                | "summary"
+                | "details"
+        )
+    )
+}
+
+/// 轻量解析 HTML 模板，收集可安全插入行内隐藏标签的字节偏移。
+///
+/// 跳过注释/声明/标签内部、raw-text 元素（script/style/textarea/title）以及
+/// 表格/列表/select/head 等不允许行内元素直接作为子节点的上下文；在文本节点
+/// 的空白与标点边界、标签边界处收集候选位置，最终排序去重。
+pub(crate) fn html_collect_insertion_points(template: &str) -> Vec<usize> {
+    let bytes = template.as_bytes();
+    let mut points = Vec::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let rest = &bytes[i..];
+            if rest.starts_with(b"<!--") {
+                i = html_find_comment_end(bytes, i + 4);
+                continue;
+            }
+            if rest.starts_with(b"<!") || rest.starts_with(b"<?") {
+                i = html_find_tag_end(bytes, i + 2);
+                continue;
+            }
+            if rest.len() >= 2 && rest[1] == b'/' {
+                let name_start = i + 2;
+                let mut name_end = name_start;
+                while name_end < bytes.len()
+                    && !bytes[name_end].is_ascii_whitespace()
+                    && bytes[name_end] != b'>'
+                {
+                    name_end += 1;
+                }
+                let name = html_ascii_lower(&bytes[name_start..name_end]);
+                if html_context_allows_inline(stack.last().map(String::as_str)) {
+                    points.push(i);
+                }
+                if let Some(pos) = stack.iter().rposition(|open| *open == name) {
+                    stack.truncate(pos);
+                }
+                i = html_find_tag_end(bytes, name_end);
+                if html_context_allows_inline(stack.last().map(String::as_str)) {
+                    points.push(i);
+                }
+                continue;
+            }
+            let name_start = i + 1;
+            let mut name_end = name_start;
+            while name_end < bytes.len()
+                && (bytes[name_end].is_ascii_alphanumeric()
+                    || bytes[name_end] == b'-'
+                    || bytes[name_end] == b':')
+            {
+                name_end += 1;
+            }
+            if name_end > name_start {
+                let name = html_ascii_lower(&bytes[name_start..name_end]);
+                if html_context_allows_inline(stack.last().map(String::as_str)) {
+                    points.push(i);
+                }
+                let tag_end = html_find_tag_end(bytes, name_end);
+                let self_closing = tag_end >= i + 2 && bytes[tag_end - 2] == b'/';
+                let is_void = matches!(
+                    name.as_str(),
+                    "area"
+                        | "base"
+                        | "br"
+                        | "col"
+                        | "embed"
+                        | "hr"
+                        | "img"
+                        | "input"
+                        | "link"
+                        | "meta"
+                        | "param"
+                        | "source"
+                        | "track"
+                        | "wbr"
+                );
+                if matches!(name.as_str(), "script" | "style" | "textarea" | "title")
+                    && !self_closing
+                {
+                    i = html_find_raw_text_end(bytes, tag_end, &name);
+                    continue;
+                }
+                if !is_void && !self_closing {
+                    stack.push(name);
+                    if html_context_allows_inline(stack.last().map(String::as_str)) {
+                        points.push(tag_end);
+                    }
+                }
+                i = tag_end;
+                continue;
+            }
+            if html_context_allows_inline(stack.last().map(String::as_str)) {
+                points.push(i);
+            }
+            i += 1;
+            continue;
+        }
+
+        let text_start = i;
+        while i < bytes.len() && bytes[i] != b'<' {
+            i += 1;
+        }
+        if html_context_allows_inline(stack.last().map(String::as_str)) {
+            points.push(text_start);
+            points.push(i);
+            let mut in_entity = false;
+            for (rel, ch) in template[text_start..i].char_indices() {
+                if in_entity {
+                    if ch == ';' {
+                        in_entity = false;
+                    }
+                    continue;
+                }
+                if ch == '&' {
+                    in_entity = true;
+                    continue;
+                }
+                let is_boundary = ch.is_whitespace()
+                    || matches!(
+                        ch,
+                        ',' | '.'
+                            | ':'
+                            | ';'
+                            | '!'
+                            | '?'
+                            | ')'
+                            | ']'
+                            | '}'
+                            | '、'
+                            | '，'
+                            | '。'
+                            | '；'
+                            | '：'
+                            | '！'
+                            | '？'
+                    );
+                if is_boundary {
+                    points.push(text_start + rel + ch.len_utf8());
+                }
+            }
+        }
+    }
+
+    points.sort_unstable();
+    points.dedup();
+    points
+}
+
+/// 将颜色字节编码为随机大小写风格的十六进制字符串（不带 `#`）。
+fn html_encode_color(bytes: &[u8]) -> String {
+    let mode = random_range(0..3u8); // 0: lower, 1: upper, 2: mixed
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        for nibble in [byte >> 4, byte & 0x0F] {
+            let ch = if nibble < 10 {
+                b'0' + nibble
+            } else if mode == 1 || (mode == 2 && random::<bool>()) {
+                b'A' + (nibble - 10)
+            } else {
+                b'a' + (nibble - 10)
+            };
+            out.push(ch as char);
+        }
+    }
+    out
+}
+
+/// 生成一个带索引标记（位于 style 前）的随机隐藏元素，其背景色承载一个 8 位 hex 颜色。
+fn html_make_hidden_tag(index: u32, color: &str) -> String {
+    let tag = HTML_TAG_NAMES[random_range(0..HTML_TAG_NAMES.len())];
+    let style_tpl = HTML_HIDE_STYLES[random_range(0..HTML_HIDE_STYLES.len())];
+    let color_css = format!("#{color}");
+    let style = style_tpl.replace("{c}", &color_css);
+    let quote = if random::<bool>() { '"' } else { '\'' };
+    let extra = match random_range(0..4u8) {
+        0 => String::new(),
+        1 => " hidden".to_string(),
+        2 => " aria-hidden=\"true\"".to_string(),
+        _ => format!(" data-v=\"{}\"", random::<u16>()),
+    };
+    if random::<bool>() {
+        format!("<{tag} {HTML_INDEX_MARKER}{index}\"{extra} style={quote}{style}{quote}></{tag}>")
+    } else {
+        format!("<{tag} {HTML_INDEX_MARKER}{index}\" style={quote}{style}{quote}{extra}></{tag}>")
+    }
+}
+
+/// 为密文生成带顺序索引的隐藏标签集合（每个标签 4 字节 / 8 位 hex 颜色）。
+fn html_payload_tags(data: &[u8]) -> Vec<String> {
+    let mut tags = Vec::with_capacity(data.len().div_ceil(4));
+    for (idx, chunk) in data.chunks(4).enumerate() {
+        let mut buf = [0u8; 4];
+        fill_bytes(&mut buf);
+        buf[..chunk.len()].copy_from_slice(chunk);
+        let color = html_encode_color(&buf);
+        tags.push(html_make_hidden_tag(idx as u32, &color));
+    }
+    tags
+}
+
+/// 生成 0~2 个纯诱饵隐藏标签，索引超出容器范围因此会被运行期解码器忽略。
+fn html_decoy_tags() -> Vec<String> {
+    let count = random_range(0..=2u8);
+    let mut tags = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let mut buf = [0u8; 4];
+        fill_bytes(&mut buf);
+        let color = html_encode_color(&buf);
+        let idx = HTML_DECOY_INDEX_MIN + (random::<u16>() as u32 % 9000);
+        tags.push(html_make_hidden_tag(idx, &color));
+    }
+    tags
+}
+
+/// 生成完整 HTML 载体文本：把载荷与诱饵标签随机洗牌并均匀分散插入模板合法位置。
+pub(crate) fn html_stego_document(data: &[u8]) -> String {
+    let template = match choose(&HTML_TEMPLATES) {
+        Some(&tpl) => tpl,
+        None => HTML_FALLBACK_TEMPLATE,
+    };
+    let mut points = html_collect_insertion_points(template);
+    if points.is_empty() {
+        let pos = match template.rfind("</body>") {
+            Some(pos) => pos,
+            None => template.len(),
+        };
+        points.push(pos);
+    }
+
+    let mut tags = html_payload_tags(data);
+    tags.extend(html_decoy_tags());
+    shuffle(&mut tags);
+
+    let mut placements: Vec<Vec<String>> = vec![Vec::new(); points.len()];
+    let mut point_order: Vec<usize> = (0..points.len()).collect();
+    shuffle(&mut point_order);
+    let mut cursor = 0usize;
+    for tag in tags {
+        if cursor == point_order.len() {
+            shuffle(&mut point_order);
+            cursor = 0;
+        }
+        let slot = point_order[cursor];
+        placements[slot].push(tag);
+        cursor += 1;
+    }
+
+    let mut out = String::with_capacity(template.len() + data.len() * 32);
+    let mut last = 0usize;
+    for (slot, pos) in points.iter().enumerate() {
+        out.push_str(&template[last..*pos]);
+        for tag in &placements[slot] {
+            out.push_str(tag);
+        }
+        last = *pos;
+    }
+    out.push_str(&template[last..]);
+    out
+}
+
+/// HTML 隐藏标签背景色隐写存储策略。
+///
+/// 将密文按 4 字节分组编码为 8 位 CSS 十六进制背景色，每个隐藏标签带
+/// `data-idx` 索引标记并随机嵌入模板的合法内联位置（标签顺序也随机打乱）；
+/// 运行期扫描 `data-idx` 标记标签，按索引直接写回预置零容器的对应偏移。
+fn html_stego_ast(ident: &Ident2, family: &TokenStream2, data: &[u8]) -> TokenStream2 {
+    let size = data.len();
+    let html = html_stego_document(data);
+    let enc_literal = Literal2::string(&html);
+    let const_name = format_ident!("__STATIC_HTML_{}", random::<u32>());
+
+    quote! {
+        static #const_name: &str = #enc_literal;
+        let mut #ident = unsafe { #family::<#size>::new_zeroed(#size).unwrap_unchecked() };
+        ::obfstr2::__runtime_utils::decode_html_stego(
+            #ident.as_mut_byte_slice(),
+            #const_name.as_bytes(),
+        );
+    }
+}
+
 pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
     vec![
         // 原始字节切片策略
@@ -391,8 +785,8 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
             support: |_| true,
             latency: 1,
         },
-        int_array_storage!(U64, u64, u64_suffixed, 8),
-        int_array_storage!(U128, u128, u128_suffixed, 16),
+        int_array_storage!(U64, u64, u64_suffixed, 8, decode_u64_words),
+        int_array_storage!(U128, u128, u128_suffixed, 16, decode_u128_words),
         // HB2 空白字符隐写：每个密文字节展开为 8 个 \0/\n 符号，随机夹入伪特征字符串（熵稀释专用）
         Storage {
             name: "hb2",
@@ -583,41 +977,10 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
                     // 单一连续字符串常量，强制分配在一段连续的 .rodata 空间内
                     static #const_name: &str = #pem_str;
                     let mut #ident = unsafe { #family::<#size>::new_zeroed(#size).unwrap_unchecked() };
-                    {
-                        let mut _written = 0usize;
-
-                        // 将整个连续 PEM 切片通过 black_box 保护
-                        let _pem_bytes = ::core::hint::black_box(#const_name.as_bytes());
-                        let mut _pos = 0usize;
-
-                        'pem_outer: while _pos < _pem_bytes.len() && _written < #size {
-                            // 查找下一行行尾 (\n)
-                            let mut _end = _pos;
-                            while _end < _pem_bytes.len() && _pem_bytes[_end] != b'\n' {
-                                _end += 1;
-                            }
-                            let _line = &_pem_bytes[_pos.._end];
-                            _pos = _end + 1;
-
-                            // 如果遇到空行或头尾标识（以 '-' 开头）：
-                            // 使用 black_box 标记引用，向 LLVM 表明头尾数据已被实际访问，不可剔除
-                            if _line.is_empty() || _line[0] == b'-' {
-                                ::core::hint::black_box(_line);
-                                continue;
-                            }
-
-                            let _rem = #size - _written;
-                            let _take = if _rem < 48 { _rem } else { 48 };
-
-                            // 直接解码到目标容器的字节视图：省掉 scratch 容器与其拷贝 / 擦除。
-                            let (_, _n) = ::obfstr2::encoding::base64::base64_decode(
-                                ::core::hint::black_box(_line),
-                                &mut #ident.as_mut_byte_slice()[_written.._written + _take],
-                            );
-                            _written += _n;
-                            if _written >= #size { break 'pem_outer; }
-                        }
-                    }
+                    ::obfstr2::__runtime_utils::decode_pem(
+                        #ident.as_mut_byte_slice(),
+                        #const_name.as_bytes(),
+                    );
                 }
             },
             support: |size| (128..=8192).contains(&size),
@@ -629,6 +992,13 @@ pub(crate) static STORAGES: LazyLock<Vec<Storage>> = LazyLock::new(|| {
             ast: text_imm_ast,
             support: |size| (1..=TEXT_IMM_MAX_BYTES).contains(&size),
             latency: 59,
+        },
+        // HTML 隐藏标签背景色隐写：密文编码为 6/8 位 CSS 十六进制颜色嵌入手写 HTML 模板
+        Storage {
+            name: "html",
+            ast: html_stego_ast,
+            support: |size| (8..=HTML_STEG_MAX_BYTES).contains(&size),
+            latency: 45,
         },
     ]
 });

@@ -44,6 +44,10 @@ pub use lib_unknown::lazy;
 #[doc(hidden)]
 pub extern crate obfstr2_macros;
 
+/// 宏展开代码使用的运行期工具函数（内部 API，不保证稳定性）。
+#[doc(hidden)]
+pub mod __runtime_utils;
+
 /// 字符串混淆宏（低延迟档）。
 ///
 /// 接受字符串/C 字符串/字节串字面量，以及最终字节序列为合法 UTF-8 的字节数组/

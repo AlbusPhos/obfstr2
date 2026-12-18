@@ -15,8 +15,15 @@ env:
   OBFSTR2_TEST_KEY: obfstr2-ci-test-key-0123456789abcdef
 jobs:
   check:
-    name: fmt + clippy + test + doc
-    runs-on: ubuntu-latest
+    name: fmt + clippy + test + doc (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust stable

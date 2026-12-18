@@ -78,15 +78,11 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let (key, iv) = (ctx.key_ident.clone(), ctx.iv);
                 let ast = quote! {
-                    {
-                        let mut l = #iv;
-                        for c in #in_ident.iter_mut() {
-                            let next_l = *c;
-                            let v = *c ^ #key.rotate_left(l as u32) as u8;
-                            *c = v;
-                            l = next_l;
-                        }
-                    }
+                    ::obfstr2::__runtime_utils::cbc_xor_dec(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                        #iv,
+                    );
                 };
                 (ast, in_ident)
             },
@@ -116,18 +112,11 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let (key, iv) = (ctx.key_ident.clone(), ctx.iv);
                 let ast = quote! {
-                    {
-                        let mut prev = ::core::hint::black_box(#iv as u8);
-                        for (i, c) in #in_ident.iter_mut().enumerate() {
-                            let next_prev = *c;
-                            let k = ::core::hint::black_box(
-                                ::obfstr2::crypto::core::mix::mix64(#key ^ i as u64) as u8
-                            );
-                            let v = (*c).wrapping_add(prev) ^ k;
-                            *c = ::core::hint::black_box(v);
-                            prev = ::core::hint::black_box(next_prev);
-                        }
-                    }
+                    ::obfstr2::__runtime_utils::xor_diff_dec(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                        #iv,
+                    );
                 };
                 (ast, in_ident)
             },
@@ -157,18 +146,10 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let key = ctx.key_ident.clone();
                 let ast = quote! {
-                    {
-                        for (i, c) in #in_ident.iter_mut().enumerate() {
-                            let m = ::core::hint::black_box(
-                                ::obfstr2::crypto::core::mix::mix64(#key ^ i as u64)
-                            );
-                            let rot = ::core::hint::black_box((m % 8) as u32);
-                            let x = ::core::hint::black_box((m >> 8) as u8);
-                            *c ^= x;
-                            let v = c.rotate_right(rot);
-                            *c = ::core::hint::black_box(v);
-                        }
-                    }
+                    ::obfstr2::__runtime_utils::rot_xor_dec(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                    );
                 };
                 (ast, in_ident)
             },
@@ -194,9 +175,11 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let (key, iv) = (ctx.key_ident.clone(), ctx.iv);
                 let ast = quote! {
-                    {
-                        let _ = ::obfstr2::crypto::mse::imse_no_ps(#in_ident.as_mut_slice(), #key, #iv);
-                    }
+                    let _ = ::obfstr2::crypto::mse::imse_no_ps(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                        #iv,
+                    );
                 };
                 (ast, in_ident)
             },
@@ -221,9 +204,11 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let (key, iv) = (ctx.key_ident.clone(), ctx.iv);
                 let ast = quote! {
-                    {
-                        let _ = ::obfstr2::crypto::mse::imse_no_s(#in_ident.as_mut_slice(), #key, #iv);
-                    }
+                    let _ = ::obfstr2::crypto::mse::imse_no_s(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                        #iv,
+                    );
                 };
                 (ast, in_ident)
             },
@@ -247,9 +232,11 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let (key, iv) = (ctx.key_ident.clone(), ctx.iv);
                 let ast = quote! {
-                    {
-                        let _ = ::obfstr2::crypto::mse::imse(#in_ident.as_mut_slice(), #key, #iv);
-                    }
+                    let _ = ::obfstr2::crypto::mse::imse(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                        #iv,
+                    );
                 };
                 (ast, in_ident)
             },
@@ -282,16 +269,13 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
                 let pt = ctx.in_size;
                 let out_ident = format_ident!("__tmp_{}", ctx.ident_tag);
                 let ast = quote! {
-                    let mut #out_ident = unsafe { #path::<#pt>::new_zeroed(#pt).unwrap_unchecked() };
-
-                    let _ = ::obfstr2::crypto::mse2::imse2(
-                        #in_ident.as_slice(),
-                        #out_ident.as_mut_slice(),
-                        #key,
-                        #iv as u64,
-                    );
-
-                    drop(#in_ident);
+                    let mut #out_ident: #path::<#pt> =
+                        ::obfstr2::__runtime_utils::mse2_decrypt(
+                            #in_ident,
+                            #pt,
+                            #key,
+                            #iv,
+                        );
                 };
                 (ast, out_ident)
             },
@@ -319,12 +303,9 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             },
             dec: |_ctx, in_ident| {
                 let ast = quote! {
-                    {
-                        for c in #in_ident.iter_mut() {
-                            let v = ::obfstr2::crypto::core::boxs::s8(*c, &::obfstr2::crypto::core::boxs::S2);
-                            *c = ::core::hint::black_box(v);
-                        }
-                    }
+                    ::obfstr2::__runtime_utils::sbox_static_dec(
+                        #in_ident.as_mut_byte_slice(),
+                    );
                 };
                 (ast, in_ident)
             },
@@ -352,16 +333,10 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let key = ctx.key_ident.clone();
                 let ast = quote! {
-                    {
-                        let p = ::core::hint::black_box(::obfstr2::crypto::core::boxs::gen_p(#key));
-                        let p_inv = ::core::hint::black_box(unsafe {
-                            ::obfstr2::crypto::core::boxs::inv_p(&p).unwrap_unchecked()
-                        });
-                        for c in #in_ident.iter_mut() {
-                            let v = ::obfstr2::crypto::core::boxs::p8(*c, &p_inv);
-                            *c = ::core::hint::black_box(v);
-                        }
-                    }
+                    ::obfstr2::__runtime_utils::pbox_dynamic_dec(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                    );
                 };
                 (ast, in_ident)
             },
@@ -389,16 +364,10 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let key = ctx.key_ident.clone();
                 let ast = quote! {
-                    {
-                        let s = ::core::hint::black_box(::obfstr2::crypto::core::boxs::gen_s(#key));
-                        let s_inv = ::core::hint::black_box(unsafe {
-                            ::obfstr2::crypto::core::boxs::inv_s(&s).unwrap_unchecked()
-                        });
-                        for c in #in_ident.iter_mut() {
-                            let v = ::obfstr2::crypto::core::boxs::s8(*c, &s_inv);
-                            *c = ::core::hint::black_box(v);
-                        }
-                    }
+                    ::obfstr2::__runtime_utils::sbox_dynamic_dec(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                    );
                 };
                 (ast, in_ident)
             },
@@ -431,18 +400,11 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
                 let tag = ctx.ident_tag.clone();
                 let out_ident = format_ident!("__tmp_{tag}"); // 长度改变需要更新容器
                 let ast = quote! {
-                    let mut #out_ident = unsafe { #path::<#pt>::new_zeroed(#pt).unwrap_unchecked() };
-
-                    let _ = ::core::hint::black_box(
-                        ::obfstr2::crypto::core::padding::pkcs7_unpad(
-                            #in_ident.as_slice(),
-                            #out_ident.as_mut_slice(),
-                            16usize,
-                        )
-                        .ok(),
-                    );
-
-                    drop(#in_ident); // 立即释放并触发 Drop 清零擦除
+                    let mut #out_ident: #path::<#pt> =
+                        ::obfstr2::__runtime_utils::pkcs7_16_unpad(
+                            #in_ident,
+                            #pt,
+                        );
                 };
                 (ast, out_ident)
             },
@@ -468,13 +430,11 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let (key, iv) = (ctx.key_ident.clone(), ctx.iv);
                 let ast = quote! {
-                    {
-                        let key = ::core::hint::black_box(#key as u64);
-                        let iv = ::core::hint::black_box(#iv as u8);
-                        let s = ::core::hint::black_box(((iv as u128) << 64) | (key as u128));
-                        ::obfstr2::crypto::core::unshuffle_with(#in_ident.as_mut_slice(), s);
-
-                    }
+                    ::obfstr2::__runtime_utils::fisher_yates_dec(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                        #iv,
+                    );
                 };
                 (ast, in_ident)
             },
@@ -505,19 +465,10 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let key = ctx.key_ident.clone();
                 let ast = quote! {
-                    {
-                        let key = ::core::hint::black_box(#key as u64);
-                        for (i, c) in #in_ident.iter_mut().enumerate() {
-                            let m = ::core::hint::black_box(
-                                ::obfstr2::crypto::core::mix::mix64(key ^ i as u64)
-                            );
-                            let rot = ::core::hint::black_box((m % 8) as u32);
-                            let x = ::core::hint::black_box((m >> 8) as u8);
-                            let v = ::obfstr2::crypto::core::xor::f_xor_u8(*c, x);
-                            let w = ::obfstr2::crypto::core::rotate::f_rotate_right_u8(v, rot);
-                            *c = ::core::hint::black_box(w);
-                        }
-                    }
+                    ::obfstr2::__runtime_utils::rot_xor_f_dec(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                    );
                 };
                 (ast, in_ident)
             },
@@ -549,20 +500,11 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let (key, iv) = (ctx.key_ident.clone(), ctx.iv);
                 let ast = quote! {
-                    {
-                        let key = ::core::hint::black_box(#key as u64);
-                        let mut prev = ::core::hint::black_box(#iv as u8);
-                        for (i, c) in #in_ident.iter_mut().enumerate() {
-                            let next_prev = *c;
-                            let k = ::core::hint::black_box(
-                                ::obfstr2::crypto::core::mix::mix64(key ^ i as u64) as u8
-                            );
-                            let xored = (*c).wrapping_add(prev);
-                            let v = ::obfstr2::crypto::core::xor::f_xor_u8(xored, k);
-                            *c = ::core::hint::black_box(v);
-                            prev = ::core::hint::black_box(next_prev);
-                        }
-                    }
+                    ::obfstr2::__runtime_utils::xor_diff_f_dec(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                        #iv,
+                    );
                 };
                 (ast, in_ident)
             },
@@ -589,13 +531,11 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
                     {
                         let key = ::core::hint::black_box(#key);
                         let iv = ::core::hint::black_box(#iv);
-
                         let _ = ::obfstr2::crypto::chacha20::chacha20_1(
-                            #in_ident.as_mut_slice(),
+                            #in_ident.as_mut_byte_slice(),
                             key,
                             iv,
                         );
-
                     }
                 };
                 (ast, in_ident)
@@ -642,40 +582,10 @@ pub(crate) static CRYPTOS: LazyLock<Vec<Crypto>> = LazyLock::new(|| {
             dec: |ctx, in_ident| {
                 let key = ctx.key_ident.clone();
                 let ast = quote! {
-                    {
-                        let key = ::core::hint::black_box(#key as u64);
-                        for round in ::core::hint::black_box((0..2u64).rev()) {
-                            let s_raw = key ^ round ^ 0xA5A5_A5A5_A5A5_A5A5u64;
-                            let p_raw = key ^ round ^ 0x5A5A_5A5A_5A5A_5A5Au64;
-                            let rk_raw = key ^ round ^ 0xDEAD_BEEF_DEAD_BEEFu64;
-                            let s = ::obfstr2::crypto::core::boxs::gen_s(
-                                ::obfstr2::crypto::core::mix::mix64(s_raw),
-                            );
-                            let p = ::obfstr2::crypto::core::boxs::gen_p(
-                                ::obfstr2::crypto::core::mix::mix64(p_raw),
-                            );
-                            let rk = ::core::hint::black_box(
-                                ::obfstr2::crypto::core::mix::mix64(rk_raw) as u8
-                            );
-                            let s_inv = ::core::hint::black_box(unsafe {
-                                ::obfstr2::crypto::core::boxs::inv_s(&s).unwrap_unchecked()
-                            });
-                            let p_inv = ::core::hint::black_box(unsafe {
-                                ::obfstr2::crypto::core::boxs::inv_p(&p).unwrap_unchecked()
-                            });
-                            for c in #in_ident.iter_mut() {
-                                *c ^= rk;
-                            }
-                            for c in #in_ident.iter_mut() {
-                                let v = ::obfstr2::crypto::core::boxs::p8(*c, &p_inv);
-                                *c = ::core::hint::black_box(v);
-                            }
-                            for c in #in_ident.iter_mut() {
-                                let v = ::obfstr2::crypto::core::boxs::s8(*c, &s_inv);
-                                *c = ::core::hint::black_box(v);
-                            }
-                        }
-                    }
+                    ::obfstr2::__runtime_utils::spn_2r_dec(
+                        #in_ident.as_mut_byte_slice(),
+                        #key,
+                    );
                 };
                 (ast, in_ident)
             },

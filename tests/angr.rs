@@ -317,7 +317,7 @@ rustflags = [
         base_cracked,
         "基准测试失败：angr 应该能够轻松逆向常规的 obfstr 字符串混淆！"
     );
-    runner.reset_main_code(&TEMPLATE.replace("[[obfstr]]", "&*obfstr2::s3"));
+    runner.reset_main_code(&TEMPLATE.replace("[[obfstr]]", "&*obfstr2::s2"));
     let ret_obf = runner.run(Some(Duration::from_secs(180)));
     assert!(ret_obf.ok, "防御构建/运行失败:\n{ret_obf}");
     assert!(

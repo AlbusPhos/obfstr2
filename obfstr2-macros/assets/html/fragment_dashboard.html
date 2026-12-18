@@ -1,0 +1,19 @@
+<section class="dashboard" data-view="overview">
+  <header class="dashboard-header">
+    <div><h1>项目概览</h1><p class="subtitle">最近 24 小时活动</p></div>
+    <button class="primary" type="button" data-action="refresh">刷新</button>
+  </header>
+  <div class="stats">
+    <article class="stat"><span class="label">构建</span><strong>128</strong><small>+12%</small></article>
+    <article class="stat"><span class="label">活跃用户</span><strong>1,024</strong><small>+4%</small></article>
+    <article class="stat"><span class="label">错误率</span><strong>0.3%</strong><small>-0.1%</small></article>
+  </div>
+  <table class="recent">
+    <thead><tr><th>任务</th><th>状态</th><th>耗时</th></tr></thead>
+    <tbody>
+      <tr><td>build-windows</td><td><span class="pill ok">成功</span></td><td>1m 42s</td></tr>
+      <tr><td>build-linux</td><td><span class="pill ok">成功</span></td><td>58s</td></tr>
+      <tr><td>test-e2e</td><td><span class="pill warn">运行中</span></td><td>—</td></tr>
+    </tbody>
+  </table>
+</section>

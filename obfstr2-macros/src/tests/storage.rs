@@ -1,4 +1,6 @@
-use crate::storage::STORAGES;
+use crate::storage::{
+    HTML_TEMPLATES, STORAGES, html_collect_insertion_points, html_stego_document,
+};
 use crate::tests::obfstr2_dep;
 use lib_unknown::compiletest::Runner;
 use lib_unknown::rand::core::{fill_bytes, shuffle};
@@ -101,6 +103,147 @@ fn text_imm_ast_has_no_static_data() {
         ast.contains("new_zeroed"),
         "应使用预置零容器按偏移写入: {ast}"
     );
+}
+
+/// HTML 隐藏标签背景色存储：确定性验证模板/诱饵/6&8 位颜色/栈堆容器还原。
+#[test]
+fn html_storage_roundtrip() {
+    let storage = STORAGES
+        .iter()
+        .find(|s| s.name == "html")
+        .unwrap_or_else(|| panic!("STORAGES 缺少 html 条目"));
+
+    assert!(!(storage.support)(0), "空载荷应由 bytes 策略兜底");
+    assert!(!(storage.support)(7));
+    assert!((storage.support)(8));
+    assert!((storage.support)(1024));
+    assert!(!(storage.support)(1025));
+
+    // 覆盖 4 字节分组边界、非整除尾部长度与支持区间上限。
+    let sizes = [8usize, 9, 12, 15, 16, 17, 31, 64, 127, 256, 512, 1024];
+    let mut expected = Vec::with_capacity(sizes.len());
+    let mut code = String::from("fn main() {\n");
+
+    for (idx, &size) in sizes.iter().enumerate() {
+        let mut data = vec![0u8; size];
+        fill_bytes(&mut data);
+        let expected_hex: String = data.iter().map(|b| format!("{:02x}", b)).collect();
+        expected.push(expected_hex);
+
+        let ident = format_ident!("__d_{idx}");
+        let family = if idx % 2 == 0 {
+            quote!(::obfstr2::types::buffer::StackBytes)
+        } else {
+            quote!(::obfstr2::types::buffer::HeapBytes)
+        };
+        let ast = (storage.ast)(&ident, &family, &data).to_string();
+        let ident_name = ident.to_string();
+        code.push_str(&format!(
+            "{{ {ast} let __hex: String = {ident_name}.as_slice().iter().map(|b| format!(\"{{:02x}}\", b)).collect(); println!(\"__HEX_{idx}:{{}}\", __hex); }}\n"
+        ));
+    }
+    code.push_str("}\n");
+
+    let mut runner = Runner::new(&code, &obfstr2_dep(false));
+    runner.release(true);
+    let ret = runner.run(Some(Duration::from_secs(120)));
+    assert!(ret.ok, "html 存储执行失败:\n{ret}");
+
+    for (idx, exp) in expected.iter().enumerate() {
+        let needle = format!("__HEX_{idx}:{exp}");
+        assert!(
+            ret.stdout.lines().any(|line| line.trim() == needle),
+            "html 还原不匹配 (idx={idx}, len={}):\nstdout:\n{}",
+            sizes[idx],
+            ret.stdout
+        );
+    }
+}
+
+/// HTML 存储生成属性：静态 HTML 字符串、隐藏背景色标签、hex 扫描解码与多态性。
+#[test]
+fn html_ast_has_hidden_color_tags() {
+    let storage = STORAGES
+        .iter()
+        .find(|s| s.name == "html")
+        .unwrap_or_else(|| panic!("STORAGES 缺少 html 条目"));
+    let data = vec![0x5Au8; 64];
+    let ident = format_ident!("__buf");
+    let family = quote!(::obfstr2::types::buffer::StackBytes);
+    let ast = (storage.ast)(&ident, &family, &data).to_string();
+
+    assert!(
+        ast.contains("__STATIC_HTML_"),
+        "应生成静态 HTML 字符串: {ast}"
+    );
+    assert!(ast.contains("background"), "应使用 hex 背景色载体: {ast}");
+    assert!(ast.contains("style"), "应使用 style 隐藏元素: {ast}");
+    assert!(ast.contains("data-idx"), "应带索引标记: {ast}");
+    assert!(
+        ast.contains("decode_html_stego"),
+        "应复用 HTML 隐写解码器: {ast}"
+    );
+    assert!(ast.contains("new_zeroed"), "应写入预置零容器: {ast}");
+
+    let other = (storage.ast)(&ident, &family, &data).to_string();
+    assert_ne!(ast, other, "两次 html 展开应多态不同");
+}
+
+/// HTML 模板轻量解析：所有模板无需占位符即可收集到多个合法插入点，且点位不落在标签内。
+#[test]
+fn html_templates_have_scattered_insertion_points() {
+    assert!(!HTML_TEMPLATES.is_empty(), "assets/html 应包含模板");
+    for template in HTML_TEMPLATES.iter() {
+        let points = html_collect_insertion_points(template);
+        assert!(points.len() >= 8, "模板合法插入点过少: {} 个", points.len());
+        assert!(
+            points.windows(2).all(|pair| pair[0] < pair[1]),
+            "插入点应排序去重"
+        );
+        for &point in &points {
+            assert!(point <= template.len());
+            let prefix = &template[..point];
+            let last_open = prefix.rfind('<');
+            let last_close = prefix.rfind('>');
+            let inside_tag = match (last_open, last_close) {
+                (Some(open), Some(close)) => open > close,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            assert!(
+                !inside_tag,
+                "插入点落在标签内: point={point}, template={template:?}"
+            );
+        }
+    }
+}
+
+/// HTML 隐藏标签带索引标记、可乱序还原并随机分散在模板各处，而非聚成一堆。
+#[test]
+fn html_hidden_tags_are_indexed_and_scattered() {
+    let data = vec![0xA5u8; 128]; // 32 个载荷标签
+    let needed = data.len().div_ceil(4);
+    for _ in 0..8 {
+        let html = html_stego_document(&data);
+        assert!(!html.contains("<!--__OBFSTR2_SLOT__-->"));
+        for idx in 0..needed {
+            let needle = format!("data-idx=\"{idx}\"");
+            assert!(html.contains(&needle), "缺少索引标记 {needle}");
+        }
+        let positions: Vec<usize> = html
+            .match_indices("data-idx=\"")
+            .map(|(pos, _)| pos)
+            .collect();
+        assert!(positions.len() >= needed, "每个隐藏标签都应带索引标记");
+        let first = positions[0];
+        let last = positions[positions.len() - 1];
+        assert!(
+            last - first > html.len() / 2,
+            "隐藏标签应分散在整个模板中 (span={}, len={})",
+            last - first,
+            html.len()
+        );
+    }
 }
 
 #[test]
